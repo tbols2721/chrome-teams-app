@@ -21,5 +21,9 @@ npm run build   # load dist/ as an unpacked extension in chrome://extensions
 npm test
 ```
 
-Status: early. Not affiliated with or endorsed by Microsoft. The project has no license yet,
-so all rights are reserved until one is added.
+Status: early. Not affiliated with or endorsed by Microsoft.
+
+## License
+
+[MIT](LICENSE): anyone can use, copy, change, and share this code, also in commercial work,
+if they keep the copyright and license notice. The software comes with no warranty.

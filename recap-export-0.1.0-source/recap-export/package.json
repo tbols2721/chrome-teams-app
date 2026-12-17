@@ -3,6 +3,7 @@
   "version": "0.3.0",
   "description": "Chrome extension that exports Microsoft Teams meeting transcripts. All processing is local.",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",

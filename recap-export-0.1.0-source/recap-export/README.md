@@ -249,4 +249,4 @@ real transcripts.
 - **Turn on captions** sends the Teams shortcut to the page. If a Teams version ignores it,
   the button uses the menu; menu labels in other languages than English are not matched.
 - These plan items are not built: on-device summary, Microsoft Graph mode, Edge Add-ons release.
-- The project has no license file yet. Select a license before you publish it.
+- The project uses the [MIT License](LICENSE).
