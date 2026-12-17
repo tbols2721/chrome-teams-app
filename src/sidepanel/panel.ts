@@ -8,7 +8,7 @@ import { EXPORTERS, getExporter, type FormatId } from '../core/exporters';
 import { renderText } from '../core/exporters/text';
 import { buildTranscript, isTranscript, type Transcript } from '../core/model';
 import { parseStreamJson, parseVtt } from '../core/parsers';
-import { exportOptions, prepare, renderExport, type Prepared, type Rendered } from '../core/pipeline';
+import { buildFilename, exportOptions, prepare, renderExport, type Prepared, type Rendered } from '../core/pipeline';
 import {
   allowedFormats,
   DEFAULT_NOTICE,
@@ -64,7 +64,14 @@ let settings: Settings = DEFAULT_SETTINGS;
 let policy: Policy = DEFAULT_POLICY;
 let filter: ViewFilter = { ...NO_FILTER };
 let format: FormatId | null = null;
-let current: { prepared: Prepared; rendered: Rendered } | null = null;
+/** The export of the view: prepared when the preview shows or an action needs it; the file only for an action. */
+let current: { prepared: Prepared; rendered: Rendered | null } | null = null;
+/** The preview is on the screen (or near it). Off the screen, a live update does not render the export. */
+let previewShown = false;
+/** A live update skipped the preview: it renders when it comes into view. */
+let previewStale = false;
+/** The next preview render is for new caption lines only (see schedulePreview). */
+let previewLiveOnly = true;
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
 let tabStatus: TabStatus | null = null;
 /** The bookmarks and notes of the transcript on the screen. */
@@ -488,45 +495,79 @@ function renderDiagnostics(): void {
   diagnostics.textContent = JSON.stringify(report, null, 2);
 }
 
-function renderPreview(): void {
+/**
+ * Updates the view after a change of the transcript, the settings, the
+ * filter, or the bookmarks. New caption lines arrive each second in a
+ * meeting: for them, the export is prepared only when the preview is on the
+ * screen, because preparing a long meeting each second was most of the work
+ * of the panel. Any other change renders the preview at once.
+ */
+function renderPreview(liveOnly = false): void {
   current = null;
   renderMeetingNotes();
+  // The conversation has its own search, so the export filter does not apply to it.
+  const view = model ? prepare(model, settings, policy) : null;
+  conversation.update(view?.transcript ?? null, conversationExtras());
+  const extra: string[] = [];
+  if (view && view.invalidPatterns.length > 0) {
+    extra.push(`These redaction patterns are not valid and were not used: ${view.invalidPatterns.join(', ')}`);
+  }
+  renderWarnings(extra);
+  renderDiagnostics();
   if (!model || !format) {
     preview.textContent = '';
     counts.textContent = '';
-    conversation.update(model ? prepare(model, settings, policy).transcript : null, conversationExtras());
-    renderWarnings([]);
-    renderDiagnostics();
     return;
   }
-  const prepared = prepare(model, settings, policy, filter, annotations);
-  // The conversation has its own search, so the export filter does not apply to it.
-  conversation.update(prepare(model, settings, policy).transcript, conversationExtras());
-  const rendered = renderExport(prepared.transcript, format, settings);
-  current = { prepared, rendered };
+  previewStale = liveOnly && !previewShown;
+  if (!previewStale) renderExportPreview();
+}
 
-  const text = rendered.binary || rendered.format === 'html'
-    ? renderText(prepared.transcript, exportOptions(settings))
-    : (rendered.data as string);
+/** The prepared export of the view (with the filter and the bookmarks), made when it is needed. */
+function exportNow(): { prepared: Prepared; rendered: Rendered | null } | null {
+  if (!model || !format) return null;
+  current ??= { prepared: prepare(model, settings, policy, filter, annotations), rendered: null };
+  return current;
+}
+
+/** The file of the export. Word is made only here, for Download, not for the preview. */
+function renderedNow(): { prepared: Prepared; rendered: Rendered } | null {
+  const now = exportNow();
+  if (!now || !format) return null;
+  now.rendered ??= renderExport(now.prepared.transcript, format, settings);
+  return { prepared: now.prepared, rendered: now.rendered };
+}
+
+function renderExportPreview(): void {
+  const now = exportNow();
+  if (!now || !format || !model) return;
+  const exporter = getExporter(format);
+  // A text format shows the export itself (Copy takes the same text); Word and Web page show plain text.
+  const textual = !exporter.binary && format !== 'html';
+  const text = textual ? (renderedNow()!.rendered.data as string) : renderText(now.prepared.transcript, exportOptions(settings));
   preview.textContent =
     text.length > PREVIEW_LIMIT
-      ? `${text.slice(0, PREVIEW_LIMIT)}\n\n… The preview stops here. The export has all the text.`
+      ? `${text.slice(0, PREVIEW_LIMIT)}\n\n\u2026 The preview stops here. The export has all the text.`
       : text;
-
-  const extra: string[] = [];
-  if (prepared.invalidPatterns.length > 0) {
-    extra.push(`These redaction patterns are not valid and were not used: ${prepared.invalidPatterns.join(', ')}`);
-  }
-  renderWarnings(extra);
-
-  const shown = prepared.transcript.segments.length;
-  const parts = [`${shown} of ${model.segments.length} lines`, rendered.filename];
-  if (prepared.redactions > 0) parts.push(`${prepared.redactions} redactions`);
-  if (rendered.binary) parts.push('the preview shows plain text');
-  counts.textContent = parts.join(' · ');
-  copyButton.disabled = rendered.binary || policy.exportDisabled;
-  renderDiagnostics();
+  const shown = now.prepared.transcript.segments.length;
+  const parts = [`${shown} of ${model.segments.length} lines`, buildFilename(settings.filenameTemplate, now.prepared.transcript, format)];
+  if (now.prepared.redactions > 0) parts.push(`${now.prepared.redactions} redactions`);
+  if (exporter.binary) parts.push('the preview shows plain text');
+  counts.textContent = parts.join(' \u00b7 ');
+  copyButton.disabled = exporter.binary || policy.exportDisabled;
 }
+
+new IntersectionObserver(
+  (entries) => {
+    previewShown = entries.some((entry) => entry.isIntersecting);
+    if (previewShown && previewStale) {
+      previewStale = false;
+      renderExportPreview();
+    }
+  },
+  // A little before it comes into view, so that the text is there when it does.
+  { rootMargin: '300px 0px' },
+).observe(preview);
 
 function conversationExtras(): { annotations: Annotations; keywords: string[] } {
   conversation.setNoteHint(noteTime() === null ? 'Add a note' : 'Add a note at this time');
@@ -935,9 +976,15 @@ async function quoteLine(line: LineRef): Promise<void> {
   setStatus(ok ? 'Copied the quote.' : 'The browser refused the copy.', ok ? 'good' : 'error');
 }
 
-function schedulePreview(): void {
+/** liveOnly: the change is new caption lines. Another change waiting in the same render makes it a full one. */
+function schedulePreview(liveOnly = false): void {
+  previewLiveOnly &&= liveOnly;
   clearTimeout(previewTimer);
-  previewTimer = setTimeout(renderPreview, 120);
+  previewTimer = setTimeout(() => {
+    const live = previewLiveOnly;
+    previewLiveOnly = true;
+    renderPreview(live);
+  }, 120);
 }
 
 function renderScreenshots(): void {
@@ -985,6 +1032,8 @@ function speakerKey(transcript: Transcript | null): string {
  */
 function updateLive(next: Transcript): void {
   const speakersChanged = speakerKey(model) !== speakerKey(next);
+  // New people change the header of the export: that renders it. New lines alone wait for the preview to show.
+  const peopleChanged = speakersChanged || JSON.stringify(model?.participants ?? []) !== JSON.stringify(next.participants ?? []);
   model = next;
   void syncAnnotations();
   lastLiveUpdate = Date.now();
@@ -993,7 +1042,7 @@ function updateLive(next: Transcript): void {
   renderParticipants();
   renderScreenshots();
   if (speakersChanged) renderSpeakers();
-  schedulePreview();
+  schedulePreview(!peopleChanged);
 }
 
 function renderLiveMark(): void {
@@ -1178,11 +1227,12 @@ function adoptFresh(next: Transcript): void {
 }
 
 async function runExport(action: 'copy' | 'download'): Promise<void> {
-  if (!current || policy.exportDisabled) return;
+  if (!model || !format || policy.exportDisabled) return;
   if (!(await confirmNotice())) return;
   await refreshForExport();
-  if (!current) return;
-  const { rendered, prepared } = current;
+  const now = renderedNow();
+  if (!now) return;
+  const { rendered, prepared } = now;
   if (prepared.transcript.segments.length === 0) {
     setStatus('The filter leaves no lines to export.', 'error');
     return;
@@ -1345,6 +1395,8 @@ void (async () => {
   await refreshFromTab();
   await renderLibrary();
   await refreshAi();
+  // The time to the first full view, for the speed test (tests/perf) and Diagnostics.
+  performance.mark('recap:ready');
 })();
 
 // The live mark goes away when no new lines arrive.

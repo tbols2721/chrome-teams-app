@@ -382,6 +382,9 @@ speaker, and text of each line. Each speaker has a color.
 - **Live:** during a meeting, new lines show about once a second, and **● Live** shows next to
   the heading. The view follows the newest line. Scroll up to read; the view stays where you
   are, and **New lines: go to the newest** brings you back.
+- **Long meetings:** the view shows the newest 300 lines. Select **Show earlier lines** at the
+  top to add 300 more. The search, the speaker menu, the count, and a line that an answer cites
+  cover the whole meeting.
 - **Search the conversation:** shows only the lines that contain the text, with the matches
   marked. The count shows "N of M lines".
 - **All speakers:** select a speaker to see only their lines.

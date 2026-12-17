@@ -23,9 +23,10 @@ export interface RedactionResult {
   invalid: string[];
 }
 
-function clone(transcript: Transcript): Transcript {
-  return structuredClone(transcript);
-}
+// The transforms copy only what they change and share the rest with their
+// input (segments, speakers, ...). Nothing changes a transcript in place, so
+// this is safe, and a live recording of thousands of lines is not copied
+// several times a second (tests/unit/transforms.test.ts checks both).
 
 /** Renames speakers. With anonymize, each speaker becomes "Speaker N". */
 export function applyAliases(
@@ -33,7 +34,7 @@ export function applyAliases(
   aliases: Record<string, string>,
   anonymize: boolean,
 ): Transcript {
-  const result = clone(transcript);
+  const result = { ...transcript };
   const renamed = new Map<string, string>();
   result.speakers = result.speakers.map((speaker, index) => {
     const name = anonymize ? `Speaker ${index + 1}` : aliases[speaker.name]?.trim() || speaker.name;
@@ -66,7 +67,7 @@ export function applyAliases(
 
 /** Replaces email addresses, phone numbers, and custom patterns in the text. */
 export function applyRedaction(transcript: Transcript, rules: RedactionRules): RedactionResult {
-  const result = clone(transcript);
+  const result = { ...transcript };
   const invalid: string[] = [];
   const patterns: RegExp[] = [];
   if (rules.email) patterns.push(EMAIL_RE);
@@ -102,7 +103,11 @@ export function applyRedaction(transcript: Transcript, rules: RedactionRules): R
     return output;
   };
 
-  for (const segment of result.segments) segment.text = redact(segment.text);
+  if (patterns.length === 0 && !rules.phone) return { transcript: result, count: 0, invalid };
+  result.segments = result.segments.map((segment) => {
+    const text = redact(segment.text);
+    return text === segment.text ? segment : { ...segment, text };
+  });
   result.notes = result.notes.map(redact);
   result.tasks = result.tasks.map(redact);
   if (result.meetingNotes) result.meetingNotes = redact(result.meetingNotes);
@@ -141,7 +146,7 @@ export const NO_FILTER: ViewFilter = { speakers: null, fromMs: null, toMs: null,
 
 /** Keeps the segments that agree with the filter, and renumbers them. */
 export function filterTranscript(transcript: Transcript, filter: ViewFilter): Transcript {
-  const result = clone(transcript);
+  const result = { ...transcript };
   const allowed = filter.speakers ? new Set(filter.speakers) : null;
   const query = filter.query.trim().toLowerCase();
   const kept: Segment[] = [];

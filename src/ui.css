@@ -210,3 +210,8 @@ details.notes-section { margin: 6px 0; }
 .search-results .hit { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
 .search-results .hit:hover, .search-results .hit:focus-visible { border-color: var(--accent); }
 .search-results mark { background: var(--warn-paper); color: inherit; border-radius: 2px; padding: 0 1px; }
+
+/* Speed: the preview text changes without moving the rest of the page. The
+   conversation keeps its length down itself (WINDOW_LINES in conversation.ts). */
+pre.preview { contain: content; }
+.conversation .earlier { display: block; width: 100%; margin: 2px 0 6px; }

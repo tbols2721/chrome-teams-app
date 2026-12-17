@@ -381,7 +381,8 @@ try {
   await meeting.waitForFunction(() => window.mockDone === true, null, { timeout: 60_000 });
   for (let attempt = 0; attempt < 40 && (await liveLines()) !== 30; attempt += 1) await meeting.waitForTimeout(100);
   assert.equal(await liveLines(), 30);
-  const lastLine = await livePanel.locator('.conversation .line').last().innerText();
+  // textContent, not innerText: the lines off the screen are not laid out (content-visibility), and this panel is a background tab.
+  const lastLine = await livePanel.locator('.conversation .line').last().textContent();
   assert.match(lastLine, /\d{1,2}:\d{2}:\d{2}/, 'the line has a clock time');
   // Step 6 renamed Blake Rivers to Reviewer. The name applies to the live view too.
   assert.ok(lastLine.includes('Reviewer') && lastLine.includes('Caption line 30,'), lastLine);
@@ -745,7 +746,7 @@ try {
   await nextMeeting.evaluate(() => window.mockNextMeeting(2));
   await nextMeeting.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
   await poll(() => newPanel.locator('.conversation .line').count(), (count) => count === 2, 'the new recording has only the new lines');
-  assert.match(await newPanel.locator('.conversation .line').first().innerText(), /Second meeting line 1/);
+  assert.match(await newPanel.locator('.conversation .line').first().textContent(), /Second meeting line 1/);
   assert.equal((await local(`library:t:${threeId}`)).segments.length, 3, 'the saved meeting keeps its 3 lines');
   await newPanel.screenshot({ path: path.join(shots, '16-new-meeting.png'), fullPage: true });
   await newPanel.close();

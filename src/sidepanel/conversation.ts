@@ -55,6 +55,15 @@ export interface ConversationHandlers {
 }
 
 const FOLLOW_SLACK_PX = 48;
+/**
+ * The list has the newest WINDOW_LINES lines of the view (more when the user
+ * selects "Show earlier lines"). A meeting can have 20,000 lines: all of them
+ * in the page would make each update slow. The search, the count, and the
+ * speaker menu use all the lines.
+ */
+export const WINDOW_LINES = 300;
+/** While the list follows the newest line, it drops its oldest lines when it has this many. */
+const TRIM_LINES = 600;
 const SPEAKER_COLORS = 8;
 const EARLY_TITLE = 'This line was on the screen before the recording started. Its exact time is not known.';
 const NOTE_PREFIX = 'note:';
@@ -69,30 +78,72 @@ function timeFormatter(transcript: Transcript, mode: TimeMode, locale?: string):
   return { early: 'before 0:00', at: (ms) => formatShort(ms) };
 }
 
+/**
+ * Results that do not change from one live update to the next: the text of
+ * each time and the alert check of each line. A view keeps one, so an update
+ * of a long meeting formats only its new lines.
+ */
+export class RowCache {
+  private timesKey = '';
+  private times = new Map<number, string>();
+  private alertsKey = '';
+  private alerts = new Map<string, boolean>();
+
+  time(key: string, ms: number, format: (ms: number) => string): string {
+    if (key !== this.timesKey) {
+      this.timesKey = key;
+      this.times = new Map();
+    }
+    let text = this.times.get(ms);
+    if (text === undefined) {
+      text = format(ms);
+      this.times.set(ms, text);
+    }
+    return text;
+  }
+
+  alert(key: string, text: string, match: (text: string) => string[]): boolean {
+    if (key !== this.alertsKey) {
+      this.alertsKey = key;
+      this.alerts = new Map();
+    }
+    let found = this.alerts.get(text);
+    if (found === undefined) {
+      found = match(text).length > 0;
+      this.alerts.set(text, found);
+    }
+    return found;
+  }
+}
+
 /** The rows of the view, with the notes in time order. Pure, so a test can check it. */
 export function conversationRows(
   transcript: Transcript,
   mode: TimeMode = 'clock',
   locale?: string,
   extras: ConversationExtras = {},
+  cache: RowCache = new RowCache(),
 ): ConversationRow[] {
   const format = timeFormatter(transcript, mode, locale);
+  const formatKey = `${mode}|${locale ?? ''}|${transcript.meeting.start ?? ''}`;
   const order = new Map(transcript.speakers.map((speaker, index) => [speaker.id, index]));
+  const names = new Map(transcript.speakers.map((speaker) => [speaker.id, speakerName(transcript, speaker.id)]));
   const marks = extras.annotations?.marks ?? {};
   const match = extras.keywords && extras.keywords.length > 0 ? keywordMatcher(extras.keywords) : null;
+  const alertsKey = JSON.stringify(extras.keywords ?? []);
   const rows: ConversationRow[] = transcript.segments.map((segment) => {
     const early = segment.startMs === null;
     const key = segmentKey(segment);
     return {
       key,
-      time: early ? format.early : format.at(segment.startMs ?? 0),
+      time: early ? format.early : cache.time(formatKey, segment.startMs ?? 0, format.at),
       early,
-      speaker: speakerName(transcript, segment.speaker),
+      speaker: names.get(segment.speaker) ?? speakerName(transcript, segment.speaker),
       speakerIndex: order.get(segment.speaker) ?? 0,
       text: segment.text,
       kind: 'line',
       mark: marks[key] ?? null,
-      alert: match ? match(segment.text).length > 0 : false,
+      alert: match ? cache.alert(alertsKey, segment.text, match) : false,
     };
   });
 
@@ -175,6 +226,10 @@ export class ConversationView {
   readonly element: HTMLElement;
   private readonly list: HTMLElement;
   private readonly jump: HTMLButtonElement;
+  /** The list shows the newest line: new lines keep it there. Updated by the scroll events. */
+  private following = true;
+  private readonly cache = new RowCache();
+  private scrollFrame = 0;
   private readonly empty: HTMLElement;
   private readonly search: HTMLInputElement;
   private readonly speakerSelect: HTMLSelectElement;
@@ -183,6 +238,11 @@ export class ConversationView {
   private readonly count: HTMLElement;
   private readonly noteInput: HTMLInputElement;
   private rows: RowElements[] = [];
+  /** The index, in the filtered rows, of the first row in the list. */
+  private start = 0;
+  /** The filtered rows of the last render. */
+  private shownRows: ConversationRow[] = [];
+  private readonly earlier: HTMLButtonElement;
   private transcript: Transcript | null = null;
   private extras: ConversationExtras = {};
   private filter: ConversationFilter = { query: '', speaker: '', marked: false };
@@ -222,17 +282,23 @@ export class ConversationView {
       this.filter = { ...this.filter, marked: this.markedCheck.checked };
       this.render(true);
     });
-    this.count = el('span', { class: 'quiet small', attrs: { 'aria-live': 'polite' } });
+    this.count = el('span', { class: 'quiet small line-count', attrs: { 'aria-live': 'polite' } });
 
     this.empty = el('p', { class: 'quiet small', text: 'No lines yet.' });
     this.list = el('div', {
       class: 'conversation',
       attrs: { role: 'log', 'aria-label': 'Conversation', tabindex: '0' },
     });
+    this.earlier = el('button', { class: 'earlier', hidden: true });
+    this.earlier.addEventListener('click', () => this.showFrom(this.start - WINDOW_LINES));
+    this.list.append(this.earlier);
     this.jump = el('button', { class: 'jump', text: 'New lines: go to the newest', hidden: true });
     this.jump.addEventListener('click', () => this.scrollToEnd());
     this.list.addEventListener('scroll', () => {
-      if (this.atEnd()) this.jump.hidden = true;
+      // The place is read here, where the layout is fresh, not in render(): a read
+      // after a change of the page makes the browser lay out all the lines again.
+      this.following = this.atEnd();
+      if (this.following) this.jump.hidden = true;
     });
 
     this.noteInput = el('input', {
@@ -284,14 +350,14 @@ export class ConversationView {
 
   /** Shows a line, for example a line that an answer cites. Clears a filter that hides it. */
   reveal(key: string): boolean {
-    let target = this.rows.find((row) => row.row.key === key);
-    if (!target && this.transcript) {
+    let target = this.findRow(key);
+    if (!target && this.transcript && !this.shownRows.some((row) => row.key === key)) {
       this.search.value = '';
       this.speakerSelect.value = '';
       this.markedCheck.checked = false;
       this.filter = { query: '', speaker: '', marked: false };
       this.render(false);
-      target = this.rows.find((row) => row.row.key === key);
+      target = this.findRow(key);
     }
     if (!target) return false;
     target.root.scrollIntoView({ block: 'center' });
@@ -301,6 +367,26 @@ export class ConversationView {
     target.root.classList.add('flash');
     this.jump.hidden = this.atEnd() || this.jump.hidden;
     return true;
+  }
+
+  /** The elements of a line; a line before the window comes into the list first. */
+  private findRow(key: string): RowElements | undefined {
+    const found = this.rows.find((row) => row.row.key === key);
+    if (found) return found;
+    const index = this.shownRows.findIndex((row) => row.key === key);
+    if (index < 0 || index >= this.start) return undefined;
+    // Some lines before it too, so that it is not at the top edge.
+    this.showFrom(index - 20);
+    return this.rows.find((row) => row.row.key === key);
+  }
+
+  /** Puts the lines from this index on in the list, and keeps the place of the lines that were there. */
+  private showFrom(index: number): void {
+    const first = this.rows[0]?.root;
+    const top = first ? first.getBoundingClientRect().top : 0;
+    this.following = false;
+    this.render(false, Math.max(0, Math.min(index, this.start)));
+    if (first?.isConnected) this.list.scrollTop += first.getBoundingClientRect().top - top;
   }
 
   private lineRef(elements: RowElements): LineRef {
@@ -403,12 +489,32 @@ export class ConversationView {
   }
 
   /** A filter change shows the newest matches; a new line keeps the place of a user who reads. */
-  private render(filterChanged: boolean): void {
-    const all = this.transcript ? conversationRows(this.transcript, this.mode, undefined, this.extras) : [];
-    const next = filterRows(all, this.filter);
-    const follow = filterChanged || this.atEnd();
-    const before = this.rows.length;
+  private render(filterChanged: boolean, from?: number): void {
+    const all = this.transcript ? conversationRows(this.transcript, this.mode, undefined, this.extras, this.cache) : [];
+    const filtered = filterRows(all, this.filter);
+    const follow = filterChanged || this.following;
+    const before = this.shownRows.length;
     const query = this.filter.query;
+
+    // The window: the newest lines, or from where the user went with "Show earlier lines".
+    // From "Show earlier lines" or a revealed line, the list starts there.
+    let start = from ?? this.start;
+    if (from === undefined) {
+      if (filterChanged || this.rows.length === 0 || start > filtered.length) start = Math.max(0, filtered.length - WINDOW_LINES);
+      else if (follow && filtered.length - start > TRIM_LINES) start = filtered.length - WINDOW_LINES;
+    }
+    if (start > this.start) {
+      for (const gone of this.rows.splice(0, start - this.start)) gone.root.remove();
+    } else if (start < this.start) {
+      const made = filtered.slice(start, this.start).map((row) => this.make(row, query));
+      this.earlier.after(...made.map((item) => item.root));
+      this.rows.unshift(...made);
+    }
+    this.start = start;
+    this.shownRows = filtered;
+    const next = filtered.slice(start);
+    this.earlier.hidden = start === 0;
+    this.earlier.textContent = `Show earlier lines (${start} more)`;
 
     for (let index = 0; index < next.length; index += 1) {
       const row = next[index]!;
@@ -436,16 +542,18 @@ export class ConversationView {
       else this.closeMenu();
     }
 
-    const lines = all.filter((row) => row.kind !== 'note').length;
-    const filtered = this.filter.query.trim() !== '' || this.filter.speaker !== '' || this.filter.marked === true;
-    const shown = next.filter((row) => row.kind !== 'note').length;
-    this.count.textContent = lines === 0 ? '' : filtered ? `${shown} of ${lines} lines` : `${lines} lines`;
+    let lines = 0;
+    for (const row of all) if (row.kind !== 'note') lines += 1;
+    const narrowed = this.filter.query.trim() !== '' || this.filter.speaker !== '' || this.filter.marked === true;
+    let shown = 0;
+    for (const row of filtered) if (row.kind !== 'note') shown += 1;
+    this.count.textContent = lines === 0 ? '' : narrowed ? `${shown} of ${lines} lines` : `${lines} lines`;
     this.empty.textContent = all.length === 0 ? 'No lines yet.' : 'No line matches.';
-    this.empty.hidden = next.length > 0;
-    this.list.hidden = next.length === 0;
+    this.empty.hidden = filtered.length > 0;
+    this.list.hidden = filtered.length === 0;
     if (follow) {
       this.scrollToEnd();
-    } else if (next.length > before) {
+    } else if (filtered.length > before) {
       this.jump.hidden = false;
     }
   }
@@ -460,10 +568,12 @@ export class ConversationView {
     if (old.speaker !== row.speaker) existing.speaker.textContent = row.speaker;
     if (old.speakerIndex !== row.speakerIndex) existing.speaker.className = speakerClass(row.speakerIndex);
     if (old.text !== row.text || existing.query !== query) fillMarked(existing.text, row.text, query);
-    existing.root.className = lineClass(row);
+    // Only a real change is written: a write, even of the same value, makes the browser check the style of the row again.
+    if (old.mark !== row.mark || old.alert !== row.alert || old.kind !== row.kind) existing.root.className = lineClass(row);
+    const markChanged = old.mark !== row.mark;
     existing.row = row;
     existing.query = query;
-    this.setMarkButtons(existing);
+    if (markChanged) this.setMarkButtons(existing);
   }
 
   private setMarkButtons(elements: RowElements): void {
@@ -531,9 +641,15 @@ export class ConversationView {
     return this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < FOLLOW_SLACK_PX;
   }
 
+  /** Goes to the newest line at the next frame, after the changes of this update. */
   private scrollToEnd(): void {
-    this.list.scrollTop = this.list.scrollHeight;
+    this.following = true;
     this.jump.hidden = true;
+    if (this.scrollFrame) return;
+    this.scrollFrame = requestAnimationFrame(() => {
+      this.scrollFrame = 0;
+      if (this.following) this.list.scrollTop = this.list.scrollHeight;
+    });
   }
 }
 

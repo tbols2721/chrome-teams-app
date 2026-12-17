@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { buildTranscript } from '../../src/core/model';
-import { ConversationView, conversationRows, filterRows } from '../../src/sidepanel/conversation';
+import { ConversationView, conversationRows, filterRows, RowCache, WINDOW_LINES } from '../../src/sidepanel/conversation';
 
 function captions(lines: Array<[string, number | null, string]>) {
   return buildTranscript(
@@ -254,5 +254,75 @@ describe('Ask Claude from a line', () => {
     expect(lines[0]!.classList.contains('flash')).toBe(true);
     expect(made.reveal('missing')).toBe(false);
     made.element.remove();
+  });
+});
+
+describe('a long meeting in the conversation', () => {
+  Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+  const long = (count: number) =>
+    captions(Array.from({ length: count }, (_, index): [string, number | null, string] => [index % 2 ? 'Sam Lee' : 'Ana Ruiz', index * 1000, `Line ${index + 1}.`]));
+  const texts = (view: ConversationView) => [...view.element.querySelectorAll('.line .text')].map((item) => item.textContent);
+
+  it('puts only the newest lines in the page, and counts them all', () => {
+    const view = new ConversationView();
+    document.body.append(view.element);
+    view.update(long(1000));
+    expect(view.element.querySelectorAll('.line')).toHaveLength(WINDOW_LINES);
+    expect(texts(view).at(-1)).toBe('Line 1000.');
+    expect(view.element.querySelector('.line-count')!.textContent).toBe('1000 lines');
+    const earlier = view.element.querySelector<HTMLButtonElement>('button.earlier')!;
+    expect(earlier.hidden).toBe(false);
+    expect(earlier.textContent).toBe('Show earlier lines (700 more)');
+    // Earlier lines go in front of the others; the rows that were there stay the same elements.
+    const kept = view.element.querySelectorAll('.line')[0];
+    earlier.click();
+    expect(view.element.querySelectorAll('.line')).toHaveLength(2 * WINDOW_LINES);
+    expect(view.element.querySelectorAll('.line')[WINDOW_LINES]).toBe(kept);
+    expect(texts(view)[0]).toBe('Line 401.');
+    view.element.remove();
+  });
+
+  it('brings an early line into the page to reveal it, and keeps the search over all lines', () => {
+    const view = new ConversationView();
+    document.body.append(view.element);
+    view.update(long(1000));
+    expect(view.reveal('c4')).toBe(true);
+    expect(texts(view)[0]).toBe('Line 1.');
+    const line5 = [...view.element.querySelectorAll('.line')].find((row) => row.textContent?.includes('Line 5.'));
+    expect(line5?.classList.contains('flash')).toBe(true);
+    const search = view.element.querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = 'Line 12';
+    search.dispatchEvent(new Event('input'));
+    // Line 12, 120-129, and 1200+ (none): all from the whole meeting.
+    expect(texts(view)).toEqual(['Line 12.', ...Array.from({ length: 10 }, (_, index) => `Line ${120 + index}.`)]);
+    view.element.remove();
+  });
+
+  it('drops its oldest lines while it follows a live meeting', () => {
+    const view = new ConversationView();
+    document.body.append(view.element);
+    view.update(long(250));
+    expect(view.element.querySelectorAll('.line')).toHaveLength(250);
+    view.update(long(700));
+    // It follows the newest line: past TRIM_LINES rows, it goes back to the newest WINDOW_LINES.
+    expect(view.element.querySelectorAll('.line')).toHaveLength(WINDOW_LINES);
+    expect(texts(view).at(-1)).toBe('Line 700.');
+    view.update(long(701));
+    expect(view.element.querySelectorAll('.line')).toHaveLength(WINDOW_LINES + 1);
+    view.element.remove();
+  });
+
+  it('formats each time once for a view', () => {
+    const cache = new RowCache();
+    let calls = 0;
+    const format = (ms: number) => {
+      calls += 1;
+      return String(ms);
+    };
+    expect(cache.time('a', 5, format)).toBe('5');
+    expect(cache.time('a', 5, format)).toBe('5');
+    expect(calls).toBe(1);
+    expect(cache.time('b', 5, format)).toBe('5');
+    expect(calls).toBe(2);
   });
 });
