@@ -61,17 +61,34 @@ Your first task after you install it: the check in
 
 ## Install
 
-The extension is not in the Chrome Web Store. You build it from the source and load it as an
-unpacked extension.
+The extension is not in the Chrome Web Store. Install the ready-made ZIP from a release (the
+easiest way), or build it from the source.
 
-### What you need
+### Install from a release
+
+1. Open the [latest release](https://github.com/tbols2721/chrome-teams-app/releases/latest) and
+   download **recap-export-<version>.zip**. Do not use **Source code (zip)**: that is the code
+   before the build, and Chrome cannot load it.
+2. Open `chrome://extensions` and turn on **Developer mode** (top right).
+3. Drag the ZIP onto the page. If your Chrome does not accept the drop, unzip the ZIP to a folder
+   that you keep (for example `Documents/recap-export`), select **Load unpacked**, and select
+   that folder.
+4. Pin the extension: select the puzzle icon in the toolbar, then the pin next to
+   **Recap Export**.
+
+Keep the unzipped folder where it is. To update, unzip the new release over the same folder and
+select the reload arrow on the extension's card: your settings and saved meetings stay.
+
+### Build from the source
+
+Use this to change the code, or to get changes that are not in a release yet.
+
+What you need:
 
 - Google Chrome (or another Chromium browser such as Microsoft Edge) on Windows, macOS, or Linux.
 - Node.js 20 or later, and Git.
 - Microsoft Teams in the browser: teams.microsoft.com or teams.cloud.microsoft. The Teams
   desktop app is not supported, because a browser extension cannot see inside it.
-
-### Build
 
 ```bash
 git clone https://github.com/tbols2721/chrome-teams-app.git
@@ -81,20 +98,20 @@ scripts/build.sh          # installs the packages, type checks, runs the tests, 
 
 `npm install && npm run build` also works, without the checks.
 
-### Load the extension
+Then load the extension:
 
 1. Open `chrome://extensions`.
 2. Turn on **Developer mode** (top right).
 3. Select **Load unpacked** and select the `dist` folder of the project.
+4. Pin the extension: select the puzzle icon in the toolbar, then the pin next to
+   **Recap Export**.
 
 > **"Manifest file is missing or unreadable"?** You selected the source folder (for example the
 > `chrome-teams-app-main` folder of a GitHub ZIP download). The source has no extension in it
 > until you build it. Run `npm install && npm run build` in that folder, then select its `dist`
 > folder.
-4. Pin the extension: select the puzzle icon in the toolbar, then the pin next to
-   **Recap Export**.
 
-### Update
+To update a build from the source:
 
 1. `git pull`, then `scripts/build.sh` (or `npm run build`).
 2. On `chrome://extensions`, select the reload arrow on the **Recap Export** card.
@@ -965,6 +982,11 @@ npm run build             # build into dist/
 npm run e2e               # browser test; set CHROME to Chrome for Testing or Chromium
 scripts/release.sh --e2e  # all checks, then release/recap-export-<version>.zip and a checksum
 ```
+
+To publish a release: set the same version in `package.json` and `src/manifest.json`, run
+`scripts/release.sh --e2e`, then attach `release/recap-export-<version>.zip` and its `.sha256`
+file to a GitHub release (`gh release create v<version> release/recap-export-<version>.zip*`).
+Do not commit `dist/` or `release/`; they are build output.
 
 The build bundles each entry point with esbuild into plain ASCII JavaScript (Chrome refuses some
 Unicode in content scripts). The side panel and the options page share one chunk with the
