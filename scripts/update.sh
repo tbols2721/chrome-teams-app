@@ -27,23 +27,28 @@ fi
 before_commit="$(git rev-parse HEAD)"
 before_version="$(version)"
 
-# --ff-only: the update applies only when it follows on from this copy, so nothing is merged by surprise.
-if ! git pull --ff-only; then
-  echo "The update does not follow on from this copy (it has commits that GitHub does not have)." >&2
+git fetch --quiet
+# The update applies only when it follows on from this copy, so nothing is merged by surprise.
+if ! git merge-base --is-ancestor HEAD '@{upstream}' && ! git merge-base --is-ancestor '@{upstream}' HEAD; then
+  echo "This copy has commits that GitHub does not have, so the update does not follow on from it." >&2
   echo "Nothing changed. To put your commits after the update, run \"git pull --rebase\", then run this again." >&2
+  exit 1
+fi
+if ! git merge --ff-only --quiet '@{upstream}'; then
+  echo "Git could not apply the update: see its message above. Nothing changed." >&2
   exit 1
 fi
 
 after_version="$(version)"
-if [[ "$(git rev-parse HEAD)" == "${before_commit}" && -f dist/manifest.json ]]; then
-  echo "Already up to date: Recap Export ${after_version} is built in ${root}/dist."
-  exit 0
-fi
 
+# Built each time, also with nothing new from GitHub: dist/ can be older than
+# the source (after a "git pull" by hand), and a build cannot tell.
 scripts/build.sh
 
 echo
-if [[ "${before_version}" == "${after_version}" ]]; then
+if [[ "$(git rev-parse HEAD)" == "${before_commit}" ]]; then
+  echo "No new version on GitHub. Recap Export ${after_version} is built again in:"
+elif [[ "${before_version}" == "${after_version}" ]]; then
   echo "Recap Export ${after_version} (with the newest changes) is built in:"
 else
   echo "Recap Export ${before_version} -> ${after_version} is built in:"
