@@ -34,6 +34,7 @@ import { ConversationView } from './conversation';
 import { ChatView, type AskContext, type Availability } from './chat';
 import { answerText, formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
 import { KEY_NAMES, loadKey } from '../shared/keys';
+import { preloadProvider } from '../shared/ask';
 import { PROVIDERS } from '../core/models';
 import { listParticipants, participantLine } from '../core/participants';
 import {
@@ -923,6 +924,7 @@ async function refreshAi(): Promise<void> {
   const availability = await aiAvailability();
   if (token !== aiCheck) return;
   aiReady = availability.ready;
+  if (aiReady) preloadProvider(settings.aiProvider);
   aiTitle.textContent = settings.aiEnabled ? `Ask ${PROVIDERS[settings.aiProvider].name}` : 'Ask AI';
   chat.setAvailability(availability);
   chat.renderQuick();
