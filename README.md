@@ -52,8 +52,8 @@ Version 0.5.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 137 tests pass. |
-| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, saved meetings, projects, and Ask AI with both providers. |
+| Unit and DOM tests | 138 tests pass. |
+| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
 | Recap transcript capture | Not tested on a live recap. The selectors of the built-in Stream adapter come from public reports. The heuristic adapter and your own custom selectors are the fallback. |
@@ -179,6 +179,7 @@ on the page.
 | **Copy now** | Shows when the browser refused a copy (for example, because the page lost focus). Select it to copy again. |
 | **Recording captions: N lines** | The live caption recorder is on, with the line count. **Paused: N lines** when you paused it. |
 | **Pause** / **Resume** | Stops and restarts the caption recorder. |
+| **New meeting** | Ends this recording and saves it, then starts a new one with the next captions. See [Start a new meeting](#start-a-new-meeting). |
 | **Clear** | Deletes the recorded caption lines of this tab (and their saved copy). |
 | **Earlier meeting: N lines** with **Save** and **Delete** | The lines of an earlier meeting in the same tab. **Save** downloads them; **Delete** removes them. |
 | **Live captions are off, so nothing is recorded.** with **Turn on captions** and **Not now** | The captions-off warning. See [Record the live captions](#record-the-live-captions-of-a-meeting). |
@@ -203,7 +204,7 @@ the popup. It follows the active tab. From top to bottom:
 | Section | What it has |
 | --- | --- |
 | Header | The meeting title, and the line count, speakers, duration, and source ("from the page", "from live captions", "from a file"). |
-| **Capture transcript**, **Search this page**, **Import file** | Read the transcript of the tab, or open a file. |
+| **Capture transcript**, **Search this page**, **Import file**, **New meeting** | Read the transcript of the tab, open a file, or end the recording of the tab and start empty for the next meeting. |
 | Status and warnings | What just happened, and what is missing from a capture. |
 | **Conversation** | Every line with its time and speaker, live during a meeting. Search, filters, bookmarks, notes, and the line menu of Ask AI. |
 | **Ask Claude** / **Ask ChatGPT** | Quick questions, the chat, and the sources (the title names the selected provider). |
@@ -336,6 +337,22 @@ If you join another meeting in the same tab, its captions start a new recording.
 never go into one file. If captions come back after more than 10 minutes with none, the
 extension also treats it as a new meeting: the earlier lines show as **Earlier meeting: N
 lines**, with **Save** and **Delete**.
+
+### Start a new meeting
+
+The extension starts a new recording by itself when you leave a call. When you go straight into
+the next meeting in the same tab, or when it did not see the end of the call, select **New
+meeting**: at the top of the side panel, or in the page control next to **Pause**. It:
+
+1. ends the recording so far and saves it in **Saved meetings**, with its bookmarks, notes, and
+   chat (with **Saved meetings** off, it becomes the **Earlier meeting** of the page control,
+   so you can still download it with **Save**);
+2. downloads it, if you turned on **Download the transcript when a meeting ends**;
+3. empties the side panel: the Conversation and the Ask AI chat start empty;
+4. starts a new recording with the next captions. The captions on the screen at that moment
+   belong to the last meeting and are not recorded again.
+
+Nothing is deleted. To delete the lines instead, use **Clear**.
 
 ### What the recording has, and what it does not
 

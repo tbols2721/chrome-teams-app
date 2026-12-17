@@ -24,7 +24,7 @@ import { formatDuration, formatShort, parseTimestamp } from '../core/time';
 import { NO_FILTER, speakerStats, type ViewFilter } from '../core/transforms';
 import { copyText, downloadRendered } from '../shared/actions';
 import { clear, el } from '../shared/dom';
-import { send, type CaptureProgress, type CaptureResponse, type TabStatus } from '../shared/messages';
+import { newMeetingText, send, type CaptureProgress, type CaptureResponse, type NewMeetingResponse, type TabStatus } from '../shared/messages';
 import { ConversationView } from './conversation';
 import { ChatView, type AskContext, type Availability } from './chat';
 import { formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
@@ -80,6 +80,10 @@ const warnings = el('div', { class: 'warn', hidden: true });
 const captureButton = el('button', { class: 'primary', text: 'Capture transcript' });
 const searchPageButton = el('button', { text: 'Search this page', hidden: true, title: 'Look for a transcript without the usual page markers' });
 const importButton = el('button', { text: 'Import file', title: 'Open a .vtt or .json transcript file' });
+const newMeetingButton = el('button', {
+  text: 'New meeting',
+  title: 'Save the meeting of this tab and start empty for the next one',
+});
 const fileInput = el('input', { type: 'file', hidden: true, attrs: { accept: '.vtt,.json,text/vtt,application/json' } });
 const stopButton = el('button', { text: 'Stop', hidden: true });
 const progressFill = el('div');
@@ -760,6 +764,22 @@ async function runCapture(force: boolean): Promise<void> {
   );
 }
 
+/**
+ * Ends the recording of this tab (it goes to Saved meetings) and clears the
+ * view, so the next meeting starts empty. The chat, notes, and bookmarks
+ * belong to each meeting, so they start empty too.
+ */
+async function startNewMeeting(): Promise<void> {
+  if (tabId === null) return;
+  newMeetingButton.disabled = true;
+  const response = await send<NewMeetingResponse>({ type: 'new-meeting', tabId });
+  newMeetingButton.disabled = false;
+  viewingSaved = null;
+  searchPageButton.hidden = true;
+  setModel(null);
+  setStatus(response ? newMeetingText(response) : 'The page did not answer. Load the Teams tab again, then try again.', response ? 'good' : 'error');
+}
+
 async function importFile(file: File): Promise<void> {
   try {
     const text = await file.text();
@@ -842,6 +862,7 @@ captureButton.addEventListener('click', () => void runCapture(false));
 searchPageButton.addEventListener('click', () => void runCapture(true));
 stopButton.addEventListener('click', () => tabId !== null && void send({ type: 'cancel', tabId }));
 importButton.addEventListener('click', () => fileInput.click());
+newMeetingButton.addEventListener('click', () => void startNewMeeting());
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   if (file) void importFile(file);
@@ -919,7 +940,7 @@ const app = document.getElementById('app');
 app?.append(
   title,
   stats,
-  el('div', { class: 'row' }, [captureButton, searchPageButton, importButton, stopButton, fileInput]),
+  el('div', { class: 'row' }, [captureButton, searchPageButton, importButton, stopButton, newMeetingButton, fileInput]),
   progressBar,
   status,
   savedBanner,

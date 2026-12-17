@@ -20,6 +20,7 @@ import {
   type CaptureResponse,
   type ContentRequest,
   type FrameState,
+  type NewMeetingResponse,
   type TabStatus,
   type WorkerRequest,
 } from '../shared/messages';
@@ -102,6 +103,18 @@ async function captureTab(tabId: number, force: boolean): Promise<CaptureRespons
   };
 }
 
+/**
+ * Each frame ends its recording (only a frame with lines answers), then the
+ * transcript of the tab is cleared, so the side panel starts empty.
+ */
+async function newMeeting(tabId: number): Promise<NewMeetingResponse> {
+  const response = await sendToTab<NewMeetingResponse>(tabId, { type: 'rx-new-meeting' });
+  await chrome.storage.session.remove(modelKey(tabId));
+  const broadcast: Broadcast = { type: 'model-updated', tabId };
+  chrome.runtime.sendMessage(broadcast).catch(() => undefined);
+  return response ?? { ok: true, lines: 0, saved: false };
+}
+
 async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const senderTab = sender.tab?.id;
   switch (message.type) {
@@ -178,6 +191,11 @@ async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSend
         hasModel: stored[modelKey(message.tabId)] !== undefined,
       };
       return status;
+    }
+    case 'new-meeting': {
+      const tabId = message.tabId ?? senderTab;
+      if (tabId === undefined) return { ok: false, lines: 0, saved: false };
+      return newMeeting(tabId);
     }
     case 'capture':
       return captureTab(message.tabId, message.force ?? false);

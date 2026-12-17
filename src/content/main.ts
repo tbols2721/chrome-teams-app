@@ -18,7 +18,7 @@ import {
   type Settings,
 } from '../core/settings';
 import { copyText, downloadRendered } from '../shared/actions';
-import { send, type CaptureResponse, type ContentRequest, type FrameState, type QuickAction } from '../shared/messages';
+import { newMeetingText, send, type CaptureResponse, type ContentRequest, type FrameState, type NewMeetingResponse, type QuickAction } from '../shared/messages';
 import { loadPolicy, loadSettings, onStoreChanged, saveSettings } from '../shared/store';
 import { findPanel, type FoundPanel } from './adapters';
 import { captureRows } from './capture';
@@ -125,6 +125,11 @@ function ensureWidget(): Widget {
           void send({ type: 'captions-clear' });
           widget?.setStatus('The recorded caption lines are deleted. New lines are recorded.');
           report();
+        },
+        onNewMeeting: () => {
+          void send<NewMeetingResponse>({ type: 'new-meeting' }).then((response) => {
+            if (response) widget?.setStatus(newMeetingText(response), 'good');
+          });
         },
         onPreviousDownload: () => {
           const snapshot = previousRecording;
@@ -364,6 +369,42 @@ function startNewMeeting(): void {
   recorder.clear();
   recorder.setPaused(false);
   widget?.setStatus('A new meeting started. The earlier recording is kept until you save or delete it.');
+}
+
+/**
+ * The user selected New meeting: the recording so far ends now, and the next
+ * captions start a new one. With Saved meetings on, the recording is saved
+ * there; with it off, it becomes the earlier recording, so it can still be
+ * downloaded. The captions on the screen now are not recorded again.
+ */
+function newMeetingByUser(): NewMeetingResponse {
+  const lines = recorder.count;
+  captionsAbsentSince = 0;
+  captionsOffDismissed = false;
+  alerted.clear();
+  if (lines === 0) return { ok: true, lines: 0, saved: false };
+  const saved = libraryOn(settings, policy) && contextValid();
+  clearTimeout(captionSaveTimer);
+  captionSaveTimer = undefined;
+  if (saved) {
+    saveToLibrary(true);
+  } else {
+    previousRecording = recorder.snapshot();
+    void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
+  }
+  // A meeting that the user ends is a meeting end: the download setting applies.
+  if (settings.downloadOnEnd && !policy.exportDisabled && settings.noticeAccepted) {
+    const model = captionModel();
+    void runQuick('download', () => model);
+  }
+  void send({ type: 'captions-clear' });
+  endHandled = false;
+  recorder.clear();
+  recorder.setPaused(false);
+  const result = { ok: true, lines, saved };
+  widget?.setStatus(newMeetingText(result), 'good');
+  report();
+  return result;
 }
 
 /** Sends the captions to the side panel, which shows them as they arrive. */
@@ -627,10 +668,16 @@ function requestPayload(): void {
 function onRequest(
   message: ContentRequest,
   _sender: chrome.runtime.MessageSender,
-  respond: (response: CaptureResponse | { ok: boolean }) => void,
+  respond: (response: CaptureResponse | NewMeetingResponse | { ok: boolean }) => void,
 ): boolean {
   if (message.type === 'rx-cancel') {
     abort?.abort();
+    return false;
+  }
+  if (message.type === 'rx-new-meeting') {
+    // Each frame ends its own recording. Only a frame that had lines answers, so the answer has them.
+    const result = newMeetingByUser();
+    if (result.lines > 0) respond(result);
     return false;
   }
 

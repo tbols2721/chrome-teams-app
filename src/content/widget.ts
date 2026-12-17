@@ -63,6 +63,7 @@ export interface WidgetHandlers {
   onCancel(): void;
   onCaptionsPause(): void;
   onCaptionsClear(): void;
+  onNewMeeting(): void;
   onPreviousDownload(): void;
   onPreviousDelete(): void;
   onTurnOnCaptions(): void;
@@ -140,10 +141,16 @@ export class Widget {
       title: 'Delete the recorded caption lines',
       on: { click: handlers.onCaptionsClear },
     });
+    const newMeeting = el('button', {
+      text: 'New meeting',
+      title: 'End this recording (it is saved) and start a new one with the next captions',
+      on: { click: handlers.onNewMeeting },
+    });
     this.captions = el('div', { class: 'captions', hidden: true }, [
       this.captionsDot,
       this.captionsLabel,
       this.captionsPause,
+      newMeeting,
       captionsClear,
     ]);
 

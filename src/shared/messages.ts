@@ -26,7 +26,26 @@ export type QuickAction = 'copy' | 'download';
 export type ContentRequest =
   | { type: 'rx-capture'; force?: boolean }
   | { type: 'rx-quick'; action: QuickAction }
-  | { type: 'rx-cancel' };
+  | { type: 'rx-cancel' }
+  | { type: 'rx-new-meeting' };
+
+/** The message after New meeting, for the page control and the side panel. */
+export function newMeetingText(result: NewMeetingResponse): string {
+  if (result.lines === 0) return 'New meeting: nothing was recorded yet. The next captions start the recording.';
+  const what = `The last meeting (${result.lines} lines)`;
+  return result.saved
+    ? `New meeting. ${what} is in Saved meetings. The next captions start a new recording.`
+    : `New meeting. ${what} is kept as the earlier recording in the page control: select Save to download it.`;
+}
+
+/** The answer of a frame to rx-new-meeting, and of the worker to new-meeting. */
+export interface NewMeetingResponse {
+  ok: boolean;
+  /** The caption lines of the recording that ended. 0: there was none. */
+  lines: number;
+  /** True when that recording is in Saved meetings. False: it is the earlier recording of the page control. */
+  saved: boolean;
+}
 
 export type CaptureResponse = { ok: true; model: Transcript } | { ok: false; error: string };
 
@@ -45,6 +64,8 @@ export type WorkerRequest =
   | { type: 'captions-save'; snapshot: CaptionSnapshot | null; previous?: boolean }
   | { type: 'captions-load' }
   | { type: 'captions-clear' }
+  /** Ends the recording of the tab and starts a new one. tabId: from the side panel; the page control uses its own tab. */
+  | { type: 'new-meeting'; tabId?: number }
   /** Saves a meeting to the library. "ended" is true when the meeting is over. */
   | { type: 'library-save'; model: Transcript; ended?: boolean }
   | { type: 'library-delete'; ids: string[] }

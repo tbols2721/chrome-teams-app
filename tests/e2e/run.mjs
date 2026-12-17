@@ -631,6 +631,42 @@ try {
   await aiPanel.close();
   step('a quick question sends the chat history; the chat is saved with the meeting and deleted with it');
 
+  // 7e. New meeting: the side panel ends the recording of the tab, saves it, and starts empty.
+  const nextMeeting = await context.newPage();
+  watch(nextMeeting);
+  await nextMeeting.goto('https://teams.microsoft.com/meeting?lines=3&step=15');
+  const newPanel = await context.newPage();
+  watch(newPanel);
+  await newPanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await nextMeeting.bringToFront();
+  await nextMeeting.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
+  await poll(() => newPanel.locator('.conversation .line').count(), (count) => count === 3, 'the side panel shows the 3 lines');
+  const before = (await local('library:index'))?.length ?? 0;
+  // Step 7b turned on the download at the end of a meeting: New meeting is a meeting end.
+  const newMeetingDownload = nextMeeting.waitForEvent('download', { timeout: 15_000 });
+  await newPanel.getByRole('button', { name: 'New meeting' }).click();
+  await newPanel.getByText(/^New meeting\. The last meeting \(3 lines\) is in Saved meetings\./).waitFor();
+  assert.equal(await newPanel.locator('.conversation .line').count(), 0, 'the side panel starts empty');
+  assert.match((await newMeetingDownload).suggestedFilename(), /\.docx$/);
+  const savedThree = await poll(
+    () => local('library:index'),
+    (value) => value?.length === before + 1 && value.some((entry) => entry.lines === 3 && entry.ended),
+    'the 3 lines are saved as an ended meeting',
+  );
+  const threeId = savedThree.find((entry) => entry.lines === 3).id;
+  // The page control counts from 0 again (its message is the one of the download).
+  await poll(() => widgetText(nextMeeting), (text) => /Recording captions: 0 lines/.test(text), 'the page control starts a new recording');
+  // The captions still on the screen are not recorded again; new captions start a new recording.
+  await nextMeeting.evaluate(() => window.mockNextMeeting(2));
+  await nextMeeting.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
+  await poll(() => newPanel.locator('.conversation .line').count(), (count) => count === 2, 'the new recording has only the new lines');
+  assert.match(await newPanel.locator('.conversation .line').first().innerText(), /Second meeting line 1/);
+  assert.equal((await local(`library:t:${threeId}`)).segments.length, 3, 'the saved meeting keeps its 3 lines');
+  await newPanel.screenshot({ path: path.join(shots, '16-new-meeting.png'), fullPage: true });
+  await newPanel.close();
+  await nextMeeting.close();
+  step('New meeting saves the recording, downloads it, empties the side panel, and the next captions start a new recording');
+
   // 8. Popup page loads.
   const popup = await context.newPage();
   watch(popup);
