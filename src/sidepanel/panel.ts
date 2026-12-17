@@ -1,4 +1,4 @@
-// The side panel: the conversation, Ask Claude, saved meetings and projects,
+// The side panel: the conversation, Ask AI, saved meetings and projects,
 // preview, filters, speaker aliases, export, file import, diagnostics.
 
 import { EXPORTERS, getExporter, type FormatId } from '../core/exporters';
@@ -12,7 +12,9 @@ import {
   DEFAULT_POLICY,
   DEFAULT_SETTINGS,
   aiOn,
+  aiModelOf,
   aiWebSearchOn,
+  providerAllowed,
   libraryOn,
   resolveFormat,
   type Policy,
@@ -26,7 +28,8 @@ import { send, type CaptureProgress, type CaptureResponse, type TabStatus } from
 import { ConversationView } from './conversation';
 import { ChatView, type AskContext, type Availability } from './chat';
 import { formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
-import { loadKey } from '../shared/claude';
+import { loadKey } from '../shared/keys';
+import { PROVIDERS } from '../core/models';
 import {
   annotationsKey,
   entriesOf,
@@ -123,7 +126,8 @@ const chat = new ChatView({
   },
   copy: (text) => copyText(text),
 });
-const aiSection = el('details', { class: 'ai', attrs: { open: '' } }, [el('summary', {}, [el('strong', { text: 'Ask Claude' })]), aiNotice, chat.element]);
+const aiTitle = el('strong', { text: 'Ask AI' });
+const aiSection = el('details', { class: 'ai', attrs: { open: '' } }, [el('summary', {}, [aiTitle]), aiNotice, chat.element]);
 const projectFilter = el('select', { attrs: { 'aria-label': 'Show the meetings of' } });
 const activeProjectSelect = el('select', { attrs: { 'aria-label': 'New meetings go to' } });
 const savedBanner = el('div', { class: 'box saved-banner', hidden: true });
@@ -536,7 +540,7 @@ async function saveCurrentToLibrary(): Promise<void> {
   setStatus(response?.ok ? 'Saved to Saved meetings.' : 'The transcript was not saved. Check Options.', response?.ok ? 'good' : 'error');
 }
 
-// --- Ask Claude ---------------------------------------------------------------
+// --- Ask AI ------------------------------------------------------------------
 
 /** The project of the meeting that shows: its saved project, or the active project for a new recording. */
 function currentProject(): Project | null {
@@ -556,7 +560,8 @@ function askContext(): AskContext | null {
     id,
     transcript: prepared.transcript,
     project: currentProject(),
-    model: settings.aiModel,
+    provider: settings.aiProvider,
+    model: aiModelOf(settings),
     effort: settings.aiEffort,
     webSearch: aiWebSearchOn(settings, policy),
     keep: libraryOn(settings, policy),
@@ -566,15 +571,19 @@ function askContext(): AskContext | null {
 const openOptions = { label: 'Open Options', run: () => void chrome.runtime.openOptionsPage() };
 
 async function aiAvailability(): Promise<Availability> {
-  if (policy.aiDisabled || policy.exportDisabled) return { ready: false, message: 'Your organization turned off Ask Claude.' };
+  const info = PROVIDERS[settings.aiProvider];
+  if (policy.aiDisabled || policy.exportDisabled) return { ready: false, message: 'Your organization turned off Ask AI.' };
+  if (!providerAllowed(policy, settings.aiProvider)) {
+    return { ready: false, message: `Your organization does not permit ${info.name}. Select another provider in Options > Ask AI.`, action: openOptions };
+  }
   if (!settings.aiEnabled) {
     return {
       ready: false,
-      message: 'Ask Claude is off. With it on, you can ask Claude about the meeting with your own Claude API key. Turn it on in Options.',
+      message: 'Ask AI is off. With it on, you can ask Claude or ChatGPT about the meeting with your own API key. Turn it on in Options.',
       action: openOptions,
     };
   }
-  if (!(await loadKey())) return { ready: false, message: 'Add your Claude API key in Options > Ask Claude.', action: openOptions };
+  if (!(await loadKey(settings.aiProvider))) return { ready: false, message: `Add your ${info.company} API key in Options > Ask AI.`, action: openOptions };
   if (!model) return { ready: false, message: 'Open a meeting, a saved meeting, or a transcript to ask about it.' };
   return { ready: true };
 }
@@ -585,12 +594,13 @@ async function refreshAi(): Promise<void> {
   const availability = await aiAvailability();
   if (token !== aiCheck) return;
   aiReady = availability.ready;
+  aiTitle.textContent = settings.aiEnabled ? `Ask ${PROVIDERS[settings.aiProvider].name}` : 'Ask AI';
   chat.setAvailability(availability);
   aiSection.hidden = policy.aiDisabled;
   conversation.setAsk(aiOn(settings, policy), availability.ready ? '' : availability.message);
 }
 
-/** Shows the Ask Claude notice one time. Resolves true when the user accepts it. */
+/** Shows the Ask AI notice one time (again after a change of provider). Resolves true when the user accepts it. */
 function confirmAiNotice(): Promise<boolean> {
   if (settings.aiNoticeAccepted) return Promise.resolve(true);
   aiSection.open = true;
@@ -601,12 +611,13 @@ function confirmAiNotice(): Promise<boolean> {
       if (accepted) void saveSettings({ aiNoticeAccepted: true }).then((next) => (settings = next));
       resolve(accepted);
     };
+    const info = PROVIDERS[settings.aiProvider];
     aiNotice.append(
       el('p', {
         text:
-          'Ask Claude sends the text of this meeting, your bookmarks and notes, and your question to the Claude API of Anthropic, with your API key. ' +
+          `Ask ${info.name} sends the text of this meeting, your bookmarks and notes, and your question to the ${info.name} API of ${info.company}, with your API key. ` +
           'The privacy settings below apply first: hidden names and removed email addresses and phone numbers are not sent. ' +
-          'Web searches for "research", "verify", and "cite" go through Anthropic. Make sure that the people in the meeting and your organization permit this.',
+          `Web searches for "research", "verify", and "cite" go through ${info.company}. Make sure that the people in the meeting and your organization permit this.`,
       }),
       el('div', { class: 'row' }, [
         el('button', { class: 'primary', text: 'Send', on: { click: () => done(true) } }),

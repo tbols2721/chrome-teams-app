@@ -3,7 +3,7 @@
 // follows the newest line, unless the user scrolls up to read. A search box
 // and a speaker menu filter the lines; the matches are marked. The user can
 // bookmark a line, mark it as an action item, and add notes with the time.
-// With Ask Claude on, a click on the time or the text of a line (or on a
+// With Ask AI on, a click on the time or the text of a line (or on a
 // selected part of it) opens a menu of questions about that line.
 
 import { keywordMatcher, segmentKey, type Annotations, type MarkKind } from '../core/library';
@@ -264,7 +264,7 @@ export class ConversationView {
       this.jump,
       el('div', { class: 'row note-row' }, [this.noteInput, noteButton]),
     ]);
-    this.menu = el('div', { class: 'ask-menu', hidden: true, attrs: { role: 'group', 'aria-label': 'Ask Claude about this line' } });
+    this.menu = el('div', { class: 'ask-menu', hidden: true, attrs: { role: 'group', 'aria-label': 'Ask AI about this line' } });
     this.list.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !this.menu.hidden) this.closeMenu();
     });
@@ -514,7 +514,7 @@ export class ConversationView {
       // The time works as a button; the text opens the menu on a click, and keeps text selection.
       time.setAttribute('role', 'button');
       time.setAttribute('tabindex', '0');
-      time.setAttribute('aria-label', `Ask Claude about the line at ${row.time}`);
+      time.setAttribute('aria-label', `Ask AI about the line at ${row.time}`);
       time.addEventListener('click', () => this.openMenu(elements));
       time.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' || event.key === ' ') {

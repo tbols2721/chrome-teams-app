@@ -3,6 +3,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import {
   answerText,
   buildRequest,
+  costText,
   FALLBACK_BETA,
   formatQuote,
   linePrompt,
@@ -17,7 +18,7 @@ import {
 import { entriesOf, projectForSave, sanitizeProjects, type LibraryEntry, type Project } from '../../src/core/library';
 import { buildTranscript } from '../../src/core/model';
 import { prepare } from '../../src/core/pipeline';
-import { aiOn, aiWebSearchOn, DEFAULT_POLICY, DEFAULT_SETTINGS, sanitizePolicy, sanitizeSettings } from '../../src/core/settings';
+import { aiModelOf, aiOn, aiWebSearchOn, DEFAULT_POLICY, DEFAULT_SETTINGS, sanitizePolicy, sanitizeSettings } from '../../src/core/settings';
 import { requestTurns, type StoredTurn } from '../../src/sidepanel/chat';
 
 type Message = Anthropic.Beta.Messages.BetaMessage;
@@ -220,6 +221,10 @@ describe('the answer', () => {
     // Haiku costs more for a prompt over 100K tokens.
     const haiku = readAnswer(message([], { input_tokens: 200_000, output_tokens: 0 }), transcriptDocument(transcript), 'claude-haiku-5-5', transcript);
     expect(haiku.cost).toBeCloseTo(0.1);
+    // A model with no built-in price (a new one from the model list) shows its tokens.
+    const unknown = readAnswer(message([]), transcriptDocument(transcript), 'claude-opus-9', transcript);
+    expect(unknown.cost).toBeNull();
+    expect(costText(unknown)).toBe('1,200 tokens');
   });
 
   it('explains a refusal and a cut answer', () => {
@@ -328,7 +333,7 @@ describe('projects', () => {
   });
 });
 
-describe('Ask Claude settings', () => {
+describe('Ask AI settings', () => {
   it('is off until the user turns it on, and the policy wins', () => {
     expect(DEFAULT_SETTINGS.aiEnabled).toBe(false);
     expect(aiOn(DEFAULT_SETTINGS, DEFAULT_POLICY)).toBe(false);
@@ -340,11 +345,28 @@ describe('Ask Claude settings', () => {
     expect(aiWebSearchOn(on, sanitizePolicy({ aiWebSearchDisabled: true }))).toBe(false);
   });
 
-  it('keeps only known models and efforts', () => {
+  it('keeps valid models and known efforts', () => {
     const settings = sanitizeSettings({ aiModel: 'gpt-x', aiEffort: 'max', activeProjectId: 42 });
     expect(settings.aiModel).toBe('claude-opus-5-5');
     expect(settings.aiEffort).toBe('low');
     expect(settings.activeProjectId).toBe('');
     expect(sanitizeSettings({ aiModel: 'claude-haiku-5-5' }).aiModel).toBe('claude-haiku-5-5');
+    // A model that a later model list brings is kept.
+    expect(sanitizeSettings({ aiModel: 'claude-opus-6' }).aiModel).toBe('claude-opus-6');
+    expect(sanitizeSettings({ openaiModel: 'gpt-7-sol' }).openaiModel).toBe('gpt-7-sol');
+    expect(sanitizeSettings({ openaiModel: 'GPT <b>' }).openaiModel).toBe('gpt-6.2-sol');
+  });
+
+  it('selects the provider, and the policy can permit only some providers', () => {
+    expect(DEFAULT_SETTINGS.aiProvider).toBe('anthropic');
+    expect(sanitizeSettings({ aiProvider: 'other' }).aiProvider).toBe('anthropic');
+    const openai = sanitizeSettings({ aiEnabled: true, aiProvider: 'openai' });
+    expect(aiModelOf(openai)).toBe('gpt-6.2-sol');
+    expect(aiModelOf(sanitizeSettings({}))).toBe('claude-opus-5-5');
+    const onlyClaude = sanitizePolicy({ aiProviders: ['anthropic', 'other'] });
+    expect(onlyClaude.aiProviders).toEqual(['anthropic']);
+    expect(aiOn(openai, onlyClaude)).toBe(false);
+    expect(aiOn(openai, DEFAULT_POLICY)).toBe(true);
+    expect(sanitizePolicy({ aiProviders: 'openai' }).aiProviders).toEqual([]);
   });
 });

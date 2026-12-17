@@ -14,12 +14,15 @@ This guide is for a tenant admin who allows Recap Export on managed browsers.
 - It saves or copies the transcript in a format that the user selects.
 - The user can put saved meetings in projects (for example one for each client). Projects
   stay in the browser profile.
-- **Ask Claude** (off by default): when the user turns it on and adds their own Claude API
-  key, the side panel sends the meeting text (after the redaction rules, including
+- **Ask AI** (off by default): when the user turns it on, selects a provider, and adds their
+  own API key, the side panel sends the meeting text (after the redaction rules, including
   `forceRedaction` and `redactionPatterns`), the user's notes, the project background, and the
-  question to the Claude API of Anthropic (`api.anthropic.com`). Claude can also search the
-  web. Disable Ask Claude with `aiDisabled`, or only the web search with `aiWebSearchDisabled`.
-  `exportDisabled` also disables it.
+  question to that provider: the Claude API of Anthropic (`api.anthropic.com`) or the OpenAI
+  API (`api.openai.com`). The model can also search the web through the provider. Disable Ask
+  AI with `aiDisabled`, only the web search with `aiWebSearchDisabled`, or permit only one
+  provider with `aiProviders`. `exportDisabled` also disables it.
+- **Refresh the model list** in the options sends the user's key to the selected provider's
+  models endpoint to list the models. It sends no meeting data.
 - It makes no other network requests. It does not read access tokens or cookies.
 
 ## Permissions
@@ -31,7 +34,7 @@ This guide is for a tenant admin who allows Recap Export on managed browsers.
 | `optional_host_permissions`: \*.sharepoint.com, \*.sharepoint.us, \*.sharepoint-mil.us | Only when the transcript panel is in a SharePoint frame. The user grants them in the options. |
 | `storage` | Settings, saved meetings, and the managed policy. |
 | `unlimitedStorage` | Saved meetings can be larger than the 10 MB default of `chrome.storage.local`. No install warning. |
-| `optional_host_permissions`: api.anthropic.com | Ask Claude only. The extension pages can reach the Claude API without it (CORS); with it, a CORS change cannot block the answers. The user grants it when they save a key. The content security policy permits no other host. |
+| `optional_host_permissions`: api.anthropic.com, api.openai.com | Ask AI only. The extension pages can reach these APIs without them (CORS); with them, a CORS change cannot block the answers. The user grants the one of a provider when they save or test its key. The content security policy permits no other host. |
 | `optional_permissions`: `notifications` | Desktop alerts for keywords. Chrome asks the user only when they turn the alerts on. |
 | `sidePanel` | Preview and export. |
 | `scripting` | Register the content script on the optional sites, and the optional network observer. |
@@ -52,8 +55,9 @@ Chrome gives the policy to the extension through `chrome.storage.managed`. The s
 | `captionCaptureDisabled` | boolean | The extension does not record the live captions of a meeting. |
 | `libraryDisabled` | boolean | The extension keeps no meeting after the browser session. |
 | `libraryMaxDays` | integer | The library deletes a meeting after this many days at the latest. 0 sets no limit. |
-| `aiDisabled` | boolean | The user cannot turn on Ask Claude. No meeting text goes to the Claude API. |
-| `aiWebSearchDisabled` | boolean | Ask Claude cannot search the web. |
+| `aiDisabled` | boolean | The user cannot turn on Ask AI. No meeting text goes to an AI provider. |
+| `aiWebSearchDisabled` | boolean | Ask AI cannot search the web. |
+| `aiProviders` | array of `"anthropic"`, `"openai"` | The providers that the user can select. Not set or empty: both. For example `["anthropic"]` permits only Claude. A provider that is not permitted is disabled in the options, and the side panel does not send to it. |
 | `noticeText` | text | Replaces the notice that the user accepts before the first export. |
 
 ### Example: Linux
@@ -71,6 +75,7 @@ sudo tee /etc/opt/chrome/policies/managed/recap-export.json > /dev/null <<'JSON'
         "forceRedaction": true,
         "redactionPatterns": ["\\bCUI\\b", "project\\s+falcon"],
         "networkCaptureDisabled": true,
+        "aiProviders": ["anthropic"],
         "noticeText": "Transcripts are company records. Save them only to an approved location."
       }
     }
@@ -92,6 +97,7 @@ device management tool. Open `chrome://policy` to make sure that Chrome reads th
   your tenant does not permit export.
 - A saved file is outside the retention, data loss prevention, and eDiscovery controls of
   the tenant.
-- Text that Ask Claude sends to Anthropic is handled under the terms of the user's own Claude
-  Console account, not under a contract of your tenant. Set `aiDisabled` if your tenant does
-  not permit this. To block it on the network, block `api.anthropic.com` for the browser.
+- Text that Ask AI sends to Anthropic or OpenAI is handled under the terms of the user's own
+  API account with that provider, not under a contract of your tenant. Set `aiDisabled` if your
+  tenant does not permit this, or `aiProviders` to permit only the provider that you approved.
+  To block it on the network, block `api.anthropic.com` and `api.openai.com` for the browser.

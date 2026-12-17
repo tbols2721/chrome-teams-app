@@ -64,6 +64,12 @@
       "title": "Notice text",
       "description": "Replaces the notice that the user accepts before the first export.",
       "type": "string"
+    },
+    "aiProviders": {
+      "title": "Permitted Ask AI providers",
+      "description": "The AI providers that the user can select: \"anthropic\" (Claude) and \"openai\" (ChatGPT). Empty or not set: both.",
+      "type": "array",
+      "items": { "type": "string", "enum": ["anthropic", "openai"] }
     }
   }
 }

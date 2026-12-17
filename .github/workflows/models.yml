@@ -1,0 +1,70 @@
+# Each week: read the model lists of Anthropic and OpenAI and update the
+# built-in list of the extension (src/core/models.json). When a list changed,
+# the type check, the tests, the build, and the browser test run, then the
+# change is committed to main. The next release ships it. (Users can also get
+# new models at once with "Refresh the model list" in Options.)
+#
+# Needs the repository secrets ANTHROPIC_API_KEY and OPENAI_API_KEY. A missing
+# key skips that provider. Listing models costs nothing.
+name: Update models
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-models
+
+jobs:
+  update:
+    name: Update the model list
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Read the models endpoints
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: npm run update-models
+
+      - name: Check for a change
+        id: diff
+        run: |
+          if git diff --quiet -- src/core/models.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff -- src/core/models.json
+          fi
+
+      - name: Install the browser for the end-to-end test
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          npx playwright-core install --with-deps chromium
+          echo "CHROME=$(node -p "require('playwright-core').chromium.executablePath()")" >> "$GITHUB_ENV"
+
+      - name: Check, test, and package
+        if: steps.diff.outputs.changed == 'true'
+        run: xvfb-run -a scripts/release.sh --e2e
+
+      - name: Commit the new list
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add src/core/models.json
+          git commit -m 'Update the built-in model list' -m 'From the models endpoints of Anthropic and OpenAI (scheduled workflow).'
+          git push origin HEAD:main

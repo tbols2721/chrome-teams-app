@@ -1,10 +1,11 @@
 // The options page.
 
 import { EXPORTERS, type FormatId } from '../core/exporters';
-import { AI_MODEL_LABELS } from '../core/ai';
 import { MAX_PROJECT_CONTEXT, PROJECTS_KEY, type Project } from '../core/library';
-import { AI_EFFORTS, AI_MODELS, allowedFormats, DEFAULT_SETTINGS, type Policy, type Settings } from '../core/settings';
-import { API_ORIGIN, errorText, forgetKey, hasApiAccess, loadKey, moveKey, requestApiAccess, saveKey, testKey } from '../shared/claude';
+import { AI_EFFORTS, allowedFormats, DEFAULT_SETTINGS, providerAllowed, type Policy, type Settings } from '../core/settings';
+import { AI_PROVIDERS, CATALOG_UPDATED, modelChoices, modelLabel, PROVIDERS, refreshedModelsKey, type AiProvider, type ModelInfo } from '../core/models';
+import { askErrorText, listProviderModels, testProviderKey } from '../shared/ask';
+import { forgetKey, hasApiAccess, KEY_NAMES, loadKey, moveKeys, removeApiAccess, requestApiAccess, saveKey } from '../shared/keys';
 import { clear, el } from '../shared/dom';
 import { loadProjects } from '../shared/library';
 import { send } from '../shared/messages';
@@ -130,7 +131,7 @@ function newProjectId(): string {
   return `p-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-/** The projects of this browser profile, the active project, and the background for Ask Claude. */
+/** The projects of this browser profile, the active project, and the background for Ask AI. */
 async function projectsEditor(): Promise<HTMLElement> {
   const box = el('div', { class: 'stack' });
   const render = async (): Promise<void> => {
@@ -147,7 +148,7 @@ async function projectsEditor(): Promise<HTMLElement> {
       const name = el('input', { type: 'text', value: project.name, attrs: { maxlength: '100', 'aria-label': `Name of ${project.name}` } });
       const context = el('textarea', {
         value: project.context,
-        placeholder: 'Optional background for Ask Claude: the client, the people and their roles, terms and abbreviations.',
+        placeholder: 'Optional background for Ask AI: the client, the people and their roles, terms and abbreviations.',
         attrs: { maxlength: String(MAX_PROJECT_CONTEXT), 'aria-label': `Background for ${project.name}` },
       });
       const store = (): void => {
@@ -192,25 +193,49 @@ async function projectsEditor(): Promise<HTMLElement> {
   return box;
 }
 
-// --- Ask Claude -------------------------------------------------------------------
+// --- Ask AI --------------------------------------------------------------------
 
-async function aiEditor(policy: Policy): Promise<HTMLElement> {
-  const blocked = policy.aiDisabled || policy.exportDisabled;
+async function loadRefreshed(provider: AiProvider): Promise<ModelInfo[]> {
+  const name = refreshedModelsKey(provider);
+  const stored = (await chrome.storage.local.get(name))[name] as { models?: unknown } | undefined;
+  return Array.isArray(stored?.models) ? (stored.models as ModelInfo[]) : [];
+}
+
+/** The key, the model, and the access of one provider. Built again when the provider changes. */
+async function providerEditor(provider: AiProvider): Promise<HTMLElement> {
+  const info = PROVIDERS[provider];
   const keyState = el('span', { class: 'quiet', attrs: { role: 'status' } });
   const accessState = el('span', { class: 'quiet' });
   const keyInput = el('input', {
     type: 'password',
-    placeholder: 'sk-ant-...',
-    attrs: { autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Claude API key' },
+    placeholder: info.keyHint,
+    attrs: { autocomplete: 'off', spellcheck: 'false', 'aria-label': `${info.company} API key` },
   });
   const testState = el('span', { class: 'quiet', attrs: { role: 'status' } });
+  const modelKey = provider === 'openai' ? 'openaiModel' : 'aiModel';
+  const selectedModel = (): string => settings[modelKey];
 
   const refresh = async (): Promise<void> => {
-    const key = await loadKey();
+    const key = await loadKey(provider);
     keyState.textContent = key ? `A key is saved (ends in ${key.slice(-4)}).` : 'No key is saved.';
-    accessState.textContent = (await hasApiAccess())
-      ? 'Direct access to api.anthropic.com is on.'
-      : 'Direct access to api.anthropic.com is off. Ask Claude works without it; the extension asks for it when you save or test a key, because it makes the connection more reliable.';
+    accessState.textContent = (await hasApiAccess(provider))
+      ? `Direct access to ${info.host} is on.`
+      : `Direct access to ${info.host} is off. Ask AI works without it; the extension asks for it when you save or test a key, because it makes the connection more reliable.`;
+  };
+
+  const runTest = async (): Promise<void> => {
+    const key = await loadKey(provider);
+    if (!key) {
+      testState.textContent = 'Save a key first.';
+      return;
+    }
+    testState.textContent = 'Testing the key...';
+    try {
+      const name = await testProviderKey(provider, key, selectedModel());
+      testState.textContent = `The key works with ${name}.`;
+    } catch (error) {
+      testState.textContent = askErrorText(provider, error);
+    }
   };
 
   const saveButton = el('button', { class: 'primary', text: 'Save key' });
@@ -218,49 +243,99 @@ async function aiEditor(policy: Policy): Promise<HTMLElement> {
     const value = keyInput.value.trim();
     if (!value) return;
     // In the click: the browser asks for the access only in a user action.
-    const access = requestApiAccess();
+    const access = requestApiAccess(provider);
     void (async () => {
-      await saveKey(value, settings.aiRememberKey);
+      await saveKey(provider, value, settings.aiRememberKey);
       keyInput.value = '';
       await access.catch(() => false);
       await refresh();
       await runTest();
     })();
   });
-  const runTest = async (): Promise<void> => {
-    const key = await loadKey();
-    if (!key) {
-      testState.textContent = 'Save a key first.';
-      return;
-    }
-    testState.textContent = 'Testing the key...';
-    try {
-      const name = await testKey(key, settings.aiModel);
-      testState.textContent = `The key works with ${name}.`;
-    } catch (error) {
-      testState.textContent = errorText(error);
-    }
-  };
   const testButton = el('button', { text: 'Test key' });
   testButton.addEventListener('click', () => {
-    const access = requestApiAccess();
+    const access = requestApiAccess(provider);
     void access
       .catch(() => false)
       .then(runTest)
       .then(refresh);
   });
   const removeButton = el('button', { text: 'Remove key' });
-  removeButton.addEventListener('click', () => void forgetKey().then(refresh).then(() => (testState.textContent = 'The key is removed.')));
+  removeButton.addEventListener('click', () => void forgetKey(provider).then(refresh).then(() => (testState.textContent = 'The key is removed.')));
   const revokeButton = el('button', { text: 'Turn off direct access' });
-  revokeButton.addEventListener('click', () => void chrome.permissions.remove({ origins: [API_ORIGIN] }).then(refresh));
+  revokeButton.addEventListener('click', () => void removeApiAccess(provider).then(refresh));
+
+  const modelSelect = el('select', { attrs: { 'aria-label': 'Model' } });
+  const fillModels = async (): Promise<void> => {
+    const choices = modelChoices(provider, await loadRefreshed(provider), selectedModel());
+    modelSelect.replaceChildren(...choices.map((model) => el('option', { value: model.id, text: modelLabel(model) })));
+    modelSelect.value = selectedModel();
+  };
+  modelSelect.addEventListener('change', () => void save({ [modelKey]: modelSelect.value }));
+  const modelState = el('span', { class: 'quiet', attrs: { role: 'status' } });
+  const refreshModels = el('button', { text: 'Refresh the model list' });
+  refreshModels.addEventListener('click', () => {
+    void (async () => {
+      const key = await loadKey(provider);
+      if (!key) {
+        modelState.textContent = 'Save a key first: the list comes from your account.';
+        return;
+      }
+      modelState.textContent = 'Getting the models of your account...';
+      try {
+        const models = await listProviderModels(provider, key);
+        await chrome.storage.local.set({ [refreshedModelsKey(provider)]: { models, updatedAt: new Date().toISOString() } });
+        await fillModels();
+        modelState.textContent = models.length === 1 ? '1 model is available to your key.' : `${models.length} models are available to your key.`;
+      } catch (error) {
+        modelState.textContent = askErrorText(provider, error);
+      }
+    })();
+  });
+
+  await refresh();
+  await fillModels();
+  const listDate = CATALOG_UPDATED ? ` The built-in list was updated on ${CATALOG_UPDATED}.` : '';
+  return el('div', { class: 'stack' }, [
+    el('p', {
+      class: 'quiet small',
+      text: `Get a key in ${info.console}. The key stays in this browser profile. The Teams page never gets it.`,
+    }),
+    el('div', { class: 'row' }, [keyInput, saveButton]),
+    el('div', { class: 'row' }, [keyState, testButton, removeButton]),
+    testState,
+    field(
+      'Model',
+      modelSelect,
+      `Each question sends the meeting so far: one hour of talk is about 15,000 to 20,000 tokens.${listDate} ` +
+        'Refresh the model list to see the models that your key can use, new ones included.',
+    ),
+    el('div', { class: 'row' }, [refreshModels, modelState]),
+    el('div', { class: 'row' }, [accessState, revokeButton]),
+  ]);
+}
+
+async function aiEditor(policy: Policy): Promise<HTMLElement> {
+  const blocked = policy.aiDisabled || policy.exportDisabled;
+  const providerSelect = el('select', { attrs: { 'aria-label': 'Provider' } });
+  for (const provider of AI_PROVIDERS) {
+    const info = PROVIDERS[provider];
+    const option = el('option', { value: provider, text: `${info.name} (${info.company})` });
+    if (!providerAllowed(policy, provider)) option.disabled = true;
+    providerSelect.append(option);
+  }
+  providerSelect.value = settings.aiProvider;
+  const providerPart = el('div', { class: 'stack' });
+  const showProvider = async (): Promise<void> => {
+    providerPart.replaceChildren(await providerEditor(settings.aiProvider));
+  };
+  providerSelect.addEventListener('change', () => {
+    // The notice names the provider, so it shows again for a new one.
+    void save({ aiProvider: providerSelect.value as AiProvider, aiNoticeAccepted: false }).then(showProvider);
+  });
 
   const remember = el('input', { type: 'checkbox', checked: settings.aiRememberKey });
-  remember.addEventListener('change', () => void save({ aiRememberKey: remember.checked }).then(() => moveKey(remember.checked)).then(refresh));
-
-  const modelSelect = el('select');
-  for (const model of AI_MODELS) modelSelect.append(el('option', { value: model, text: AI_MODEL_LABELS[model] }));
-  modelSelect.value = settings.aiModel;
-  modelSelect.addEventListener('change', () => void save({ aiModel: modelSelect.value as Settings['aiModel'] }));
+  remember.addEventListener('change', () => void save({ aiRememberKey: remember.checked }).then(() => moveKeys(remember.checked)).then(showProvider));
 
   const effortSelect = el('select');
   const effortLabels: Record<(typeof AI_EFFORTS)[number], string> = {
@@ -272,44 +347,34 @@ async function aiEditor(policy: Policy): Promise<HTMLElement> {
   effortSelect.value = settings.aiEffort;
   effortSelect.addEventListener('change', () => void save({ aiEffort: effortSelect.value as Settings['aiEffort'] }));
 
-  const resetNotice = el('button', { text: 'Show the Ask Claude notice again' });
+  const resetNotice = el('button', { text: 'Show the Ask AI notice again' });
   resetNotice.addEventListener('click', () => void save({ aiNoticeAccepted: false }));
 
-  await refresh();
+  await showProvider();
   chrome.storage.onChanged.addListener((changes) => {
-    if ('ai:key' in changes) void refresh();
+    if (KEY_NAMES.some((name) => name in changes)) void showProvider();
   });
   return el('div', { class: 'stack' }, [
     toggle(
-      'Turn on Ask Claude',
+      'Turn on Ask AI',
       'aiEnabled',
       blocked,
       'Ask questions about a meeting in the side panel, or select a line in the conversation to ask what it means, to find ' +
-        'sources, or to check it. The meeting text, your notes, and your question go to the Claude API of Anthropic with your own ' +
-        'API key, and the use is billed to that key. Nothing goes until you ask. Your privacy settings apply first.',
+        'sources, or to check it. The meeting text, your notes, and your question go to the provider that you select (Claude of ' +
+        'Anthropic or ChatGPT of OpenAI) with your own API key, and the use is billed to that key. Nothing goes until you ask. ' +
+        'Your privacy settings apply first.',
     ),
-    el('p', {
-      class: 'quiet small',
-      text: 'Get a key in the Claude Console (platform.claude.com) under API keys. The key stays in this browser profile. The Teams page never gets it.',
-    }),
-    el('div', { class: 'row' }, [keyInput, saveButton]),
-    el('div', { class: 'row' }, [keyState, testButton, removeButton]),
-    testState,
-    el('label', { class: 'check' }, [remember, 'Keep the key after the browser closes']),
-    el('span', { class: 'quiet small', text: 'Off: the key is kept only until the browser closes, and you add it again each time.' }),
-    field(
-      'Model',
-      modelSelect,
-      'Prices in US dollars for one million input / output tokens. Each question sends the meeting so far: one hour of talk is about 15,000 to 20,000 tokens.',
-    ),
+    field('Provider', providerSelect, 'Each provider has its own key. You can save both and switch.'),
+    providerPart,
+    el('label', { class: 'check' }, [remember, 'Keep the keys after the browser closes']),
+    el('span', { class: 'quiet small', text: 'Off: the keys are kept only until the browser closes, and you add them again each time.' }),
     field('Effort', effortSelect),
     toggle(
-      'Let Claude search the web for "research", "verify", and "cite"',
+      'Let the AI search the web for "research", "verify", and "cite"',
       'aiWebSearch',
       policy.aiWebSearchDisabled,
-      'The search terms come from the meeting. Anthropic bills each web search to your key, on top of the tokens.',
+      'The search terms come from the meeting. The provider bills each web search to your key, on top of the tokens.',
     ),
-    el('div', { class: 'row' }, [accessState, revokeButton]),
     resetNotice,
   ]);
 }
@@ -325,8 +390,9 @@ function policySummary(policy: Policy): HTMLElement | null {
   if (policy.captionCaptureDisabled) lines.push('Live caption capture is disabled.');
   if (policy.libraryDisabled) lines.push('Saved meetings are disabled.');
   if (policy.libraryMaxDays > 0) lines.push(`Saved meetings are deleted after ${policy.libraryMaxDays} days at the latest.`);
-  if (policy.aiDisabled) lines.push('Ask Claude is disabled.');
-  if (policy.aiWebSearchDisabled) lines.push('Web search in Ask Claude is disabled.');
+  if (policy.aiDisabled) lines.push('Ask AI is disabled.');
+  if (policy.aiWebSearchDisabled) lines.push('Web search in Ask AI is disabled.');
+  if (policy.aiProviders.length > 0) lines.push(`Permitted Ask AI providers: ${policy.aiProviders.map((provider) => PROVIDERS[provider].name).join(', ')}.`);
   if (lines.length === 0) return null;
   return el('div', { class: 'warn' }, [
     el('p', { text: 'Your organization manages these settings:' }),
@@ -362,7 +428,7 @@ async function main(): Promise<void> {
     el('h1', { text: 'Recap Export options' }),
     el('p', {
       class: 'quiet',
-      text: 'Settings stay on this device. The extension sends no data to a server, except your questions to Claude when you turn on Ask Claude.',
+      text: 'Settings stay on this device. The extension sends no data to a server, except your questions to the AI provider that you select when you turn on Ask AI.',
     }),
     saved,
     policySummary(policy) ?? '',
@@ -431,7 +497,7 @@ async function main(): Promise<void> {
     }),
     await projectsEditor(),
 
-    el('h2', { text: 'Ask Claude' }),
+    el('h2', { text: 'Ask AI' }),
     await aiEditor(policy),
 
     el('h2', { text: 'Alerts' }),

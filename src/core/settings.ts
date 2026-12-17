@@ -2,6 +2,7 @@
 // The values are checked each time, because storage can hold old or invalid data.
 
 import { FORMAT_IDS, isFormatId, type FormatId } from './exporters';
+import { AI_PROVIDERS, isModelId, PROVIDERS, type AiProvider } from './models';
 
 export interface CustomSelectors {
   row: string;
@@ -46,7 +47,12 @@ export interface Settings {
   activeProjectId: string;
   /** Ask Claude: sends the meeting text to the Claude API with the user's own key. Off until the user turns it on. */
   aiEnabled: boolean;
-  aiModel: AiModel;
+  /** Which API answers: Claude (Anthropic) or ChatGPT (OpenAI). */
+  aiProvider: AiProvider;
+  /** The Claude model. */
+  aiModel: string;
+  /** The OpenAI model. */
+  openaiModel: string;
   aiEffort: AiEffort;
   /** Claude can search the web for "research", "verify", and "cite". */
   aiWebSearch: boolean;
@@ -56,8 +62,6 @@ export interface Settings {
   aiRememberKey: boolean;
 }
 
-export const AI_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const;
-export type AiModel = (typeof AI_MODELS)[number];
 export const AI_EFFORTS = ['low', 'medium', 'high'] as const;
 export type AiEffort = (typeof AI_EFFORTS)[number];
 
@@ -86,7 +90,9 @@ export const DEFAULT_SETTINGS: Settings = {
   alertKeywords: [],
   activeProjectId: '',
   aiEnabled: false,
-  aiModel: 'claude-opus-5-5',
+  aiProvider: 'anthropic',
+  aiModel: PROVIDERS.anthropic.defaultModel,
+  openaiModel: PROVIDERS.openai.defaultModel,
   aiEffort: 'low',
   aiWebSearch: true,
   aiNoticeAccepted: false,
@@ -110,6 +116,8 @@ export interface Policy {
   aiDisabled: boolean;
   /** Claude cannot search the web. */
   aiWebSearchDisabled: boolean;
+  /** The providers that the user can select. Empty: all. */
+  aiProviders: AiProvider[];
   noticeText: string;
 }
 
@@ -125,6 +133,7 @@ export const DEFAULT_POLICY: Policy = {
   libraryMaxDays: 0,
   aiDisabled: false,
   aiWebSearchDisabled: false,
+  aiProviders: [],
   noticeText: '',
 };
 
@@ -203,7 +212,10 @@ export function sanitizeSettings(raw: unknown): Settings {
       .filter((keyword) => keyword.length > 0),
     activeProjectId: typeof source.activeProjectId === 'string' ? source.activeProjectId.slice(0, 100) : '',
     aiEnabled: bool(source.aiEnabled, DEFAULT_SETTINGS.aiEnabled),
-    aiModel: (AI_MODELS as readonly unknown[]).includes(source.aiModel) ? (source.aiModel as AiModel) : DEFAULT_SETTINGS.aiModel,
+    aiProvider: (AI_PROVIDERS as unknown[]).includes(source.aiProvider) ? (source.aiProvider as AiProvider) : DEFAULT_SETTINGS.aiProvider,
+    // Any model name: the model list changes when the providers release models.
+    aiModel: isModelId(source.aiModel) && source.aiModel.startsWith('claude-') ? source.aiModel : DEFAULT_SETTINGS.aiModel,
+    openaiModel: isModelId(source.openaiModel) ? source.openaiModel : DEFAULT_SETTINGS.openaiModel,
     aiEffort: (AI_EFFORTS as readonly unknown[]).includes(source.aiEffort) ? (source.aiEffort as AiEffort) : DEFAULT_SETTINGS.aiEffort,
     aiWebSearch: bool(source.aiWebSearch, DEFAULT_SETTINGS.aiWebSearch),
     aiNoticeAccepted: bool(source.aiNoticeAccepted, DEFAULT_SETTINGS.aiNoticeAccepted),
@@ -231,6 +243,9 @@ export function sanitizePolicy(raw: unknown): Policy {
     libraryMaxDays: int(source.libraryMaxDays, 0, 0, 3650),
     aiDisabled: bool(source.aiDisabled, false),
     aiWebSearchDisabled: bool(source.aiWebSearchDisabled, false),
+    aiProviders: Array.isArray(source.aiProviders)
+      ? AI_PROVIDERS.filter((provider) => (source.aiProviders as unknown[]).includes(provider))
+      : [],
     noticeText: typeof source.noticeText === 'string' ? source.noticeText.slice(0, 1000) : '',
   };
   if (policy.allowedFormats && policy.allowedFormats.length === 0) policy.exportDisabled = true;
@@ -263,8 +278,18 @@ export function libraryOn(settings: Settings, policy: Policy): boolean {
 }
 
 /** Ask Claude is on only when the user turned it on and the policy permits it. */
+export function providerAllowed(policy: Policy, provider: AiProvider): boolean {
+  return policy.aiProviders.length === 0 || policy.aiProviders.includes(provider);
+}
+
+/** Ask AI is on only when the user turned it on, the policy permits it, and permits the provider. */
 export function aiOn(settings: Settings, policy: Policy): boolean {
-  return settings.aiEnabled && !policy.aiDisabled && !policy.exportDisabled;
+  return settings.aiEnabled && !policy.aiDisabled && !policy.exportDisabled && providerAllowed(policy, settings.aiProvider);
+}
+
+/** The model of the selected provider. */
+export function aiModelOf(settings: Settings): string {
+  return settings.aiProvider === 'openai' ? settings.openaiModel : settings.aiModel;
 }
 
 export function aiWebSearchOn(settings: Settings, policy: Policy): boolean {

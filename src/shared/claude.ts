@@ -1,58 +1,14 @@
 // The Claude API client of the extension pages. Only the side panel and the
-// options page use it; the content script never sees the key.
-//
-// The key stays in this browser profile: chrome.storage.local when the user
-// keeps it, or chrome.storage.session (cleared when the browser closes, and
-// not readable by content scripts) when not.
+// options page use it; the content script never sees the key (see keys.ts).
 
 import Anthropic from '@anthropic-ai/sdk';
+import { cleanModelList, type ModelInfo } from '../core/model-filter';
 
 type CreateParams = Anthropic.Beta.Messages.MessageCreateParamsStreaming;
 type Message = Anthropic.Beta.Messages.BetaMessage;
 
-export const API_ORIGIN = 'https://api.anthropic.com/*';
-const KEY = 'ai:key';
 /** A turn with web search can pause; the request then continues it. */
 const MAX_CONTINUATIONS = 3;
-
-export async function loadKey(): Promise<string | null> {
-  const [session, local] = await Promise.all([chrome.storage.session.get(KEY), chrome.storage.local.get(KEY)]);
-  const value: unknown = session[KEY] ?? local[KEY];
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-export async function saveKey(key: string, remember: boolean): Promise<void> {
-  const value = key.trim();
-  if (remember) {
-    await chrome.storage.local.set({ [KEY]: value });
-    await chrome.storage.session.remove(KEY);
-  } else {
-    await chrome.storage.session.set({ [KEY]: value });
-    await chrome.storage.local.remove(KEY);
-  }
-}
-
-export async function forgetKey(): Promise<void> {
-  await Promise.all([chrome.storage.local.remove(KEY), chrome.storage.session.remove(KEY)]);
-}
-
-/** Moves a saved key between the two storage areas when the user changes "remember". */
-export async function moveKey(remember: boolean): Promise<void> {
-  const key = await loadKey();
-  if (key) await saveKey(key, remember);
-}
-
-// The requests work without this permission: the SDK sends the header that
-// lets the Claude API answer a browser (CORS). With the permission, Chrome
-// skips the CORS check, so a proxy or a CORS change cannot block the answers.
-export function hasApiAccess(): Promise<boolean> {
-  return chrome.permissions.contains({ origins: [API_ORIGIN] });
-}
-
-/** Must run in a click handler (user gesture). */
-export function requestApiAccess(): Promise<boolean> {
-  return chrome.permissions.request({ origins: [API_ORIGIN] });
-}
 
 function client(key: string): Anthropic {
   // The key belongs to the user of this browser and stays in it, so a browser client is the intent.
@@ -63,6 +19,13 @@ function client(key: string): Anthropic {
 export async function testKey(key: string, model: string): Promise<string> {
   const info = await client(key).models.retrieve(model);
   return info.display_name || info.id;
+}
+
+/** The Claude models that this key can use, newest first. */
+export async function listModels(key: string): Promise<ModelInfo[]> {
+  const models: Array<{ id: string; display_name?: string; created_at?: string }> = [];
+  for await (const model of client(key).models.list({ limit: 100 })) models.push(model);
+  return cleanModelList('anthropic', models);
 }
 
 export interface StreamHandlers {
@@ -117,9 +80,9 @@ function merge(first: Message, next: Message): Message {
 /** A message for the user. The checks go from the most specific error class to the least. */
 export function errorText(error: unknown): string {
   if (error instanceof Anthropic.APIUserAbortError) return 'Stopped.';
-  if (error instanceof Anthropic.AuthenticationError) return 'The Claude API refused the key. Check the key in Options > Ask Claude.';
+  if (error instanceof Anthropic.AuthenticationError) return 'The Claude API refused the key. Check the key in Options > Ask AI.';
   if (error instanceof Anthropic.PermissionDeniedError) return `This key cannot do that: ${error.message}`;
-  if (error instanceof Anthropic.NotFoundError) return 'The model was not found for this key. Select another model in Options > Ask Claude.';
+  if (error instanceof Anthropic.NotFoundError) return 'The model was not found for this key. Select another model in Options > Ask AI.';
   if (error instanceof Anthropic.RateLimitError) return 'The Claude API rate limit was reached. Wait a minute and try again.';
   if (error instanceof Anthropic.BadRequestError) {
     if (/credit balance/i.test(error.message)) return 'Your Claude Console organization has no credits left. Add credits under Billing in the Claude Console.';

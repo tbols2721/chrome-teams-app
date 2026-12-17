@@ -1,25 +1,24 @@
-// Ask Claude in the side panel: a chat about the meeting that shows, with
+// Ask AI in the side panel (Claude or ChatGPT): a chat about the meeting that shows, with
 // quick questions, streamed answers, and sources. A line source jumps to the
 // line in the conversation; a web source opens the page in a new tab. Each
 // meeting has its own chat, kept in chrome.storage.local next to its notes.
 
 import {
   answerText,
-  buildRequest,
+  costText,
   formatCost,
   QUICK_ACTIONS,
   quickPrompt,
-  readAnswer,
   stopNote,
-  transcriptDocument,
   type Answer,
   type ChatTurn,
   type QuickAction,
 } from '../core/ai';
+import { PROVIDERS, type AiProvider } from '../core/models';
 import { chatKey, type Project } from '../core/library';
 import type { Transcript } from '../core/model';
-import type { AiEffort, AiModel } from '../core/settings';
-import { errorText, loadKey, streamAnswer } from '../shared/claude';
+import type { AiEffort } from '../core/settings';
+import { askErrorText, askProvider } from '../shared/ask';
 import { clear, el } from '../shared/dom';
 
 /** The earlier turns that go with a new question. The first one always goes: it has the transcript. */
@@ -40,7 +39,8 @@ export interface AskContext {
   /** From prepare(): aliases, notes, and redaction applied. */
   transcript: Transcript;
   project: Project | null;
-  model: AiModel;
+  provider: AiProvider;
+  model: string;
   effort: AiEffort;
   webSearch: boolean;
   /** Keep the chat on this computer. False when Saved meetings is off: the chat stays only in this panel. */
@@ -119,10 +119,10 @@ export class ChatView {
       { class: 'row quick' },
       QUICK_ACTIONS.map((item) => el('button', { text: item.label, on: { click: () => void this.askQuick(item.id) } })),
     );
-    this.log = el('div', { class: 'chat', attrs: { role: 'log', 'aria-label': 'Ask Claude answers', 'aria-live': 'polite' } });
+    this.log = el('div', { class: 'chat', attrs: { role: 'log', 'aria-label': 'Ask AI answers', 'aria-live': 'polite' } });
     this.input = el('textarea', {
       placeholder: 'Ask about this meeting',
-      attrs: { 'aria-label': 'Question for Claude', rows: '2', maxlength: '4000' },
+      attrs: { 'aria-label': 'Question for the AI', rows: '2', maxlength: '4000' },
     });
     this.input.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.shiftKey) {
@@ -182,24 +182,18 @@ export class ChatView {
       if (!this.input.value.trim() && label === question) this.input.value = question;
       return;
     }
-    const key = await loadKey();
-    if (!key) {
-      this.status.textContent = 'Add your Claude API key in Options > Ask Claude.';
-      return;
-    }
 
     const id = context.id;
     const history = id === this.id ? this.turns : context.keep ? await loadChat(id) : [];
     const userTurn: StoredTurn = { role: 'user', text: question, label, at: Date.now() };
-    const params = buildRequest({
+    const input = {
       transcript: context.transcript,
       project: context.project,
       turns: requestTurns(history, question),
       model: context.model,
       effort: context.effort,
       webSearch: context.webSearch,
-    });
-    const document = transcriptDocument(context.transcript);
+    };
 
     const controller = new AbortController();
     this.running = { id, controller };
@@ -209,16 +203,17 @@ export class ChatView {
     const pendingText = el('div', { class: 'answer-text' });
     pending.append(pendingText);
     this.log.append(pending);
-    this.status.textContent = 'Claude is reading the meeting...';
+    const reading = `${PROVIDERS[context.provider].name} is reading the meeting...`;
+    this.status.textContent = reading;
     this.scrollToEnd();
     try {
-      const message = await streamAnswer(
-        key,
-        params,
+      const answer = await askProvider(
+        context.provider,
+        input,
         {
           onText: (text) => {
             if (this.id !== id) return;
-            if (this.status.textContent === 'Claude is reading the meeting...') this.status.textContent = '';
+            if (this.status.textContent === reading) this.status.textContent = '';
             pendingText.textContent += text;
             this.scrollToEnd(true);
           },
@@ -228,7 +223,6 @@ export class ChatView {
         },
         controller.signal,
       );
-      const answer = readAnswer(message, document, context.model, context.transcript);
       const turns: StoredTurn[] = [...history, userTurn, { role: 'assistant', answer, at: Date.now() }];
       if (context.keep) await saveChat(id, turns);
       if (this.id === id) {
@@ -239,7 +233,7 @@ export class ChatView {
       // The question was not answered: it goes back to the box, and the chat stays as it was.
       if (this.id === id) {
         this.turns = history;
-        this.status.textContent = errorText(error);
+        this.status.textContent = askErrorText(context.provider, error);
         if (!this.input.value.trim() && label === question) this.input.value = question;
       }
     } finally {
@@ -297,11 +291,13 @@ export class ChatView {
   private render(): void {
     clear(this.log);
     let cost = 0;
+    let unpriced = 0;
     for (const turn of this.turns) {
       if (turn.role === 'user') {
         this.log.append(el('div', { class: 'question', text: turn.label }));
       } else {
-        cost += turn.answer.cost;
+        if (turn.answer.cost === null) unpriced += turn.answer.inputTokens + turn.answer.outputTokens;
+        else cost += turn.answer.cost;
         this.log.append(this.renderAnswer(turn.answer));
       }
     }
@@ -313,7 +309,10 @@ export class ChatView {
         }),
       );
     }
-    this.total.textContent = cost > 0 ? `This chat: ${formatCost(cost)} (estimate, billed to your API key).` : '';
+    const totals: string[] = [];
+    if (cost > 0) totals.push(`${formatCost(cost)} (estimate)`);
+    if (unpriced > 0) totals.push(`${unpriced.toLocaleString('en-US')} tokens`);
+    this.total.textContent = totals.length > 0 ? `This chat: ${totals.join(' and ')}, billed to your API key.` : '';
     this.renderControls();
     this.scrollToEnd();
   }
@@ -354,7 +353,8 @@ export class ChatView {
     }
     const meta: string[] = [];
     if (answer.webSearches > 0) meta.push(`${answer.webSearches} web ${answer.webSearches === 1 ? 'search' : 'searches'}`);
-    meta.push(formatCost(answer.cost));
+    meta.push(answer.model);
+    meta.push(costText(answer));
     const note = stopNote(answer.stopReason);
     const copy = el('button', {
       class: 'tool',

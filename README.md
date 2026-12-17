@@ -10,14 +10,15 @@ Recap Export is a Chrome extension (Manifest V3) for Microsoft Teams in the brow
   transcription, and shows the conversation as people speak;
 - **keeps your meetings** on your computer, sorted into **projects** (for example, one for
   each client), with bookmarks, action items, notes, and keyword alerts;
-- **answers questions about a meeting** with **Ask Claude** (optional, with your own Claude
-  API key): summaries, action items, "what did I miss", and a click on any line to explain,
+- **answers questions about a meeting** with **Ask AI**: Claude or ChatGPT (optional, with
+  your own API key): summaries, action items, "what did I miss", and a click on any line to explain,
   cite, research, or fact-check it.
 
 All processing is local. The extension has no server and sends no data, except when you turn
-on **Ask Claude**: then your questions go to the Claude API with your own key.
+on **Ask AI**: then your questions go to the API that you select (Claude or ChatGPT) with your
+own key.
 
-"Recap Export" is a working name. The project has no affiliation with Microsoft or Anthropic.
+"Recap Export" is a working name. The project has no affiliation with Microsoft, Anthropic, or OpenAI.
 
 ## Contents
 
@@ -31,7 +32,7 @@ on **Ask Claude**: then your questions go to the Claude API with your own key.
 - [Bookmarks, action items, and notes](#bookmarks-action-items-and-notes)
 - [Saved meetings](#saved-meetings)
 - [Projects](#projects)
-- [Ask Claude](#ask-claude)
+- [Ask AI (Claude or ChatGPT)](#ask-ai-claude-or-chatgpt)
 - [Keyword alerts](#keyword-alerts)
 - [Export formats and export settings](#export-formats-and-export-settings)
 - [Import a transcript file](#import-a-transcript-file)
@@ -47,16 +48,16 @@ on **Ask Claude**: then your questions go to the Claude API with your own key.
 
 ## Status
 
-Version 0.4.0. Early software: read this before you rely on it.
+Version 0.5.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 123 tests pass. |
-| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and a mock Claude API, and goes through capture, export, live captions, saved meetings, projects, and Ask Claude. |
+| Unit and DOM tests | 137 tests pass. |
+| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, saved meetings, projects, and Ask AI with both providers. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
 | Recap transcript capture | Not tested on a live recap. The selectors of the built-in Stream adapter come from public reports. The heuristic adapter and your own custom selectors are the fallback. |
-| Ask Claude | Passes against a mock API that sends the documented stream events. Not yet tested against the real Claude API: use **Options > Ask Claude > Test key** first. |
+| Ask AI | Passes against mock APIs that send the documented stream events. Not yet tested against the real Claude API or the real OpenAI API: use **Options > Ask AI > Test key** first. The OpenAI model list was read from the real models endpoint (December 2026). |
 
 Your first task after you install it: the check in
 [First test on a real Teams page](#first-test-on-a-real-teams-page).
@@ -126,7 +127,7 @@ folder a new identity, with empty storage.
 ### One Chrome profile for each client
 
 Each Chrome profile has its own copy of the extension, with its own settings, saved meetings,
-projects, and Claude API key. Nothing is shared between profiles. If you work for more than one
+projects, and API keys. Nothing is shared between profiles. If you work for more than one
 client, the cleanest setup is one Chrome profile for each client: load the extension in each
 profile (**Load unpacked** in each one, from the same `dist` folder).
 
@@ -151,11 +152,12 @@ For other formats, filters, and speaker names, select **Preview** to open the si
    and add notes.
 5. When you leave the call, the meeting is saved in **Saved meetings**. Export it any time.
 
-### Ask Claude about a meeting
+### Ask Claude or ChatGPT about a meeting
 
-1. Get an API key in the Claude Console (platform.claude.com > **API keys**).
-2. Open the options (toolbar icon > **Options**). In **Ask Claude**, turn on **Turn on Ask
-   Claude**, paste the key, and select **Save key**, then **Test key**.
+1. Get an API key: in the Claude Console (platform.claude.com > **API keys**) for Claude, or on
+   the OpenAI Platform (platform.openai.com > **API keys**) for ChatGPT.
+2. Open the options (toolbar icon > **Options**). In **Ask AI**, turn on **Turn on Ask AI**,
+   select the **Provider**, paste the key, and select **Save key**, then **Test key**.
 3. Open a meeting in the side panel. Select a quick question such as **Summarize**, type your
    own question, or select the time of any line and choose **Verify this**.
 
@@ -203,8 +205,8 @@ the popup. It follows the active tab. From top to bottom:
 | Header | The meeting title, and the line count, speakers, duration, and source ("from the page", "from live captions", "from a file"). |
 | **Capture transcript**, **Search this page**, **Import file** | Read the transcript of the tab, or open a file. |
 | Status and warnings | What just happened, and what is missing from a capture. |
-| **Conversation** | Every line with its time and speaker, live during a meeting. Search, filters, bookmarks, notes, and the line menu of Ask Claude. |
-| **Ask Claude** | Quick questions, the chat, and the sources. |
+| **Conversation** | Every line with its time and speaker, live during a meeting. Search, filters, bookmarks, notes, and the line menu of Ask AI. |
+| **Ask Claude** / **Ask ChatGPT** | Quick questions, the chat, and the sources (the title names the selected provider). |
 | **Saved meetings** | The meetings on this computer, sorted by project. |
 | **Format** | The export format and its options. |
 | **Filter the export** | A time range and a text filter. |
@@ -362,7 +364,7 @@ speaker, and text of each line. Each speaker has a color.
   start of the meeting (12:05).
 - **Only bookmarks, action items, and notes:** hides the other lines.
 - Lines with an alert keyword have a mark. See [Keyword alerts](#keyword-alerts).
-- With Ask Claude on, select the time or the text of a line to open the
+- With Ask AI on, select the time or the text of a line to open the
   [line menu](#ask-about-one-line).
 
 The search and filters here change only the view. To filter the export, use **Filter the
@@ -435,7 +437,7 @@ Projects sort your saved meetings, for example one project for each client or ea
 1. Open **Options > Projects**.
 2. Type a name in **Project or client name** and select **Add project** (or press Enter).
    The first project you add becomes the active project.
-3. Optional: write a **background** for the project. Ask Claude gets it with every question
+3. Optional: write a **background** for the project. Ask AI gets it with every question
    about a meeting of the project. Good things to put there:
    - who the client is and what the engagement is about;
    - the people and their roles ("Casey Moss is their buyer; Dana Wu is their CTO");
@@ -466,63 +468,86 @@ Projects, like everything else, belong to the Chrome profile. Use projects to so
 meetings of one profile, and separate profiles to keep clients fully apart (separate storage,
 separate API keys, separate settings).
 
-## Ask Claude
+## Ask AI (Claude or ChatGPT)
 
-Ask Claude lets you ask questions about a meeting, live or saved, in the side panel. It uses the
-Claude API of Anthropic with **your own API key**, and Anthropic bills the use to that key. It is
-**off** until you turn it on, and nothing is sent until you ask a question.
+Ask AI lets you ask questions about a meeting, live or saved, in the side panel. It works with
+one of two providers, which you select:
+
+- **Claude** of Anthropic (the Claude API);
+- **ChatGPT** of OpenAI (the OpenAI API).
+
+It uses **your own API key**, and the provider bills the use to that key. A ChatGPT Plus or
+Claude Pro subscription is not an API key: API use is billed on its own, in the provider's
+developer console. Ask AI is **off** until you turn it on, and nothing is sent until you ask a
+question.
 
 ### Set it up
 
-1. **Get a key.** Sign in to the Claude Console at platform.claude.com, open **API keys**, and
-   create a key. Your Console organization needs credits (**Billing**).
-2. **Turn it on.** Open **Options > Ask Claude** and turn on **Turn on Ask Claude**.
-3. **Save the key.** Paste the key in the key box and select **Save key**. Chrome asks to let
-   the extension connect to api.anthropic.com directly. Allow it: Ask Claude works without it,
-   but the connection is more reliable with it.
-4. **Test it.** Select **Test key**. A free request checks the key; "The key works with Claude
-   Opus 5.5" means that you are ready.
-5. **Choose where the key stays.** **Keep the key after the browser closes** is on by default.
-   Turn it off to keep the key only until the browser closes; then you paste it again in each
+1. **Get a key.**
+   - Claude: sign in to the Claude Console at platform.claude.com, open **API keys**, and create
+     a key. Your Console organization needs credits (**Billing**).
+   - ChatGPT: sign in to the OpenAI Platform at platform.openai.com, open **API keys**, and
+     create a key. Your account needs credits (**Billing**).
+2. **Turn it on.** Open **Options > Ask AI** and turn on **Turn on Ask AI**.
+3. **Select the provider.** In **Provider**, select **Claude (Anthropic)** or **ChatGPT
+   (OpenAI)**. Each provider has its own key: you can save both and switch.
+4. **Save the key.** Paste the key in the key box and select **Save key**. Chrome asks to let
+   the extension connect to the provider's API (api.anthropic.com or api.openai.com) directly.
+   Allow it: Ask AI works without it, but the connection is more reliable with it.
+5. **Test it.** Select **Test key**. A free request checks the key and the model; "The key works
+   with ..." means that you are ready.
+6. **Choose where the keys stay.** **Keep the keys after the browser closes** is on by default.
+   Turn it off to keep the keys only until the browser closes; then you paste them again in each
    browser session.
 
-**Remove key** deletes the key from the extension. **Turn off direct access** removes the
-api.anthropic.com permission.
+**Remove key** deletes the key of the selected provider from the extension. **Turn off direct
+access** removes the permission for that provider's API.
 
 ### Choose a model and an effort
 
-| Model | Use it for | Price for one million tokens (input / output) |
-| --- | --- | --- |
-| **Claude Opus 5.5** (default) | The best answers. | $4 / $20 |
-| **Claude Sonnet 5.5** | Faster, lower cost. | $2 / $10 |
-| **Claude Haiku 5.5** | The fastest and lowest cost. | $0.10 / $0.50 (5 times more for a prompt over 100,000 tokens) |
+The **Model** list shows the recommended model first, then the other models of the provider.
 
-**Effort** sets how much Claude thinks before it answers:
+| Provider | Model | Use it for | Price for one million tokens (input / output) |
+| --- | --- | --- | --- |
+| Claude | **Claude Opus 5.5** (default) | The best answers. | $4 / $20 |
+| Claude | **Claude Sonnet 5.5** | Faster, lower cost. | $2 / $10 |
+| Claude | **Claude Haiku 5.5** | The fastest and lowest cost. | $0.10 / $0.50 (5 times more for a prompt over 100,000 tokens) |
+| Claude | **Claude Fable 5.2** | The most capable, slower. | $8 / $40 |
+| ChatGPT | **GPT-6.2 Sol** (default) | Balanced. | See openai.com/api/pricing |
+| ChatGPT | **GPT-6.3 Astra** | The most capable, costs more. | See openai.com/api/pricing |
+| ChatGPT | **GPT-6 Luna** | The fastest and lowest cost. | See openai.com/api/pricing |
+
+**New models.** When a provider releases a model, you can use it right away: select **Refresh the
+model list**. The extension asks the provider which models your key can use (a free request) and
+adds them to the list. The built-in list is also updated by the project each week (see
+[Build pipeline](#build-pipeline)) and comes with the next release.
+
+**Effort** sets how much the model thinks before it answers:
 
 - **Low** (default): fast answers, good for use during a meeting.
 - **Medium**: more careful.
 - **High**: the most careful; slower and costs more.
 
-**Let Claude search the web for "research", "verify", and "cite"** (on by default) lets Claude
-look things up. Anthropic bills each web search to your key, on top of the tokens. The search
-terms come from the meeting, so turn this off for confidential meetings.
+**Let the AI search the web for "research", "verify", and "cite"** (on by default) lets the model
+look things up. The provider bills each web search to your key, on top of the tokens. The
+search terms come from the meeting, so turn this off for confidential meetings.
 
 ### Ask a question
 
 Open a meeting in the side panel: the live meeting of the tab, a saved meeting, or an imported
-file. The **Ask Claude** section is under the conversation.
+file. The **Ask Claude** or **Ask ChatGPT** section is under the conversation.
 
 - Type in **Ask about this meeting** and press Enter (Shift+Enter for a new line), or select
   **Ask**.
-- The first time, a notice tells you what goes to Anthropic. **Send** accepts it (one time);
-  **Cancel** sends nothing.
+- The first time, a notice tells you what goes to the provider. **Send** accepts it (one time
+  for each provider); **Cancel** sends nothing.
 - The answer streams into the chat. **Stop** stops it.
 
 ### Quick questions
 
 The buttons above the chat ask the common questions in one click:
 
-| Button | What Claude does |
+| Button | What the AI does |
 | --- | --- |
 | **Summarize** | Sums up the meeting so far: the main topics, what was decided, and what is still open. |
 | **Action items** | Lists who agreed to do what, and by when, with the line of each item. |
@@ -535,7 +560,7 @@ The buttons above the chat ask the common questions in one click:
 
 Select the **time** or the **text** of any line in the Conversation. A menu opens under the line:
 
-| Menu item | What Claude does |
+| Menu item | What the AI does |
 | --- | --- |
 | **What are they talking about?** | Explains that point of the meeting from the lines around it, with background for names, terms, and references. |
 | **Cite this** | Finds sources for the statement, with links, and says what each source supports or contradicts. |
@@ -548,21 +573,26 @@ Select the **time** or the **text** of any line in the Conversation. A menu open
 To ask about only part of a line, select those words with the mouse first, then select the
 text. The menu shows the part you selected.
 
-**Cite**, **Research**, and **Verify** use web search when it is on. Without web search, Claude
+**Cite**, **Research**, and **Verify** use web search when it is on. Without web search, the AI
 answers from what it knows and says that it could not check sources.
 
 ### Read the answer
 
 - **Line sources:** a small button after a statement (with the time and the speaker) shows the
-  line that Claude used. Select it to jump to that line in the Conversation; the line flashes.
-  If a filter hides the line, the filter clears.
+  line that the AI used. Select it to jump to that line in the Conversation; the line flashes.
+  If a filter hides the line, the filter clears. Claude cites lines with the citations of the
+  Claude API. ChatGPT cites them by line number (for example `[L12]`); while the answer streams
+  you see the numbers, and when it ends they become source buttons.
 - **Web sources:** a small link with the site name. It opens the page in a new tab.
 - **Copy** copies the text of the answer.
-- Under each answer: the number of web searches and an estimate of the cost. Under the chat:
-  the estimated total of the chat. (The estimate does not include the web search fees.)
-- If Claude declined to answer, or the answer reached its length limit, a note says so.
+- Under each answer: the model, the number of web searches, and the cost. For the Claude models
+  in the table above, the cost is an estimate in US dollars. For other models (all ChatGPT
+  models, and new Claude models) it shows the number of tokens; the provider's console shows
+  the price. Under the chat: the total of the chat. (Web search fees are not included.)
+- If the AI declined to answer, or the answer reached its length limit, a note says so.
 
-Follow-up questions know the chat so far: "And who owns the second one?" works.
+Follow-up questions know the chat so far: "And who owns the second one?" works. You can switch
+the provider during a chat; the next question goes to the new provider with the chat so far.
 
 ### Chats are kept with the meeting
 
@@ -570,9 +600,9 @@ Each meeting has its own chat. When you open the meeting again, its chat is ther
 deletes the chat of this meeting. Deleting the meeting deletes its chat. With **Saved meetings**
 turned off, chats are not saved: they stay only while the side panel is open.
 
-### What goes to Anthropic
+### What goes to the provider
 
-With each question, the side panel sends:
+With each question, the side panel sends to the selected provider (Anthropic or OpenAI):
 
 - the lines of the meeting so far, **after your privacy settings**: hidden speaker names, removed
   email addresses and phone numbers, your custom redaction patterns, and your speaker renames;
@@ -585,29 +615,32 @@ The privacy settings are the ones in the **Privacy** section of the side panel a
 options. Turn them on **before** you ask if a meeting has names or numbers that must not leave
 your computer.
 
-Anthropic handles the data under the terms of your Claude Console account. Make sure the people
-in the meeting and your organization permit it. **Options > Ask Claude > Show the Ask Claude
-notice again** shows the notice before the next question.
+The provider handles the data under the terms of your API account. Requests to OpenAI are sent
+with `store: false`, so OpenAI does not keep the response for later retrieval in your account;
+its data retention terms still apply. Make sure the people in the meeting and your organization
+permit this. **Options > Ask AI > Show the Ask AI notice again** shows the notice before the next
+question.
 
 ### What it costs
 
 Each question sends the whole meeting so far. One hour of talk is about 15,000 to 20,000
 tokens. With Claude Opus 5.5, a question about a one-hour meeting is about $0.08 to $0.10, plus
-the answer. Questions that come close together (within about 5 minutes) with no new lines reuse
-a cache and cost much less. Haiku 5.5 costs about 40 times less than Opus.
+the answer. Questions that come close together (within a few minutes) with no new lines reuse a
+cache and cost much less, with both providers. Haiku 5.5 costs about 40 times less than Opus.
 
 ### Messages and what to do
 
 | Message | What to do |
 | --- | --- |
-| "Ask Claude is off..." | Turn it on in **Options > Ask Claude** (**Open Options**). |
-| "Add your Claude API key in Options > Ask Claude." | Save a key. |
-| "The Claude API refused the key." | The key is wrong or was deleted. Make a new key in the Console. |
-| "...has no credits left." | Add credits under **Billing** in the Claude Console. |
-| "The Claude API rate limit was reached." | Wait a minute and ask again. |
-| "The model was not found for this key." | Select another model in the options. |
-| "The extension could not reach api.anthropic.com." | Check the network; allow direct access in the options; a company proxy can block the API. |
-| "Your organization turned off Ask Claude." | An admin set the `aiDisabled` policy. |
+| "Ask AI is off..." | Turn it on in **Options > Ask AI** (**Open Options**). |
+| "Add your Anthropic API key..." or "Add your OpenAI API key..." | Save a key for the selected provider. |
+| "The Claude API refused the key." / "The OpenAI API refused the key." | The key is wrong or was deleted. Make a new key in the provider's console. |
+| "...has no credits left..." | Add credits under **Billing** in the provider's console. |
+| "...rate limit was reached." | Wait a minute and ask again. |
+| "The model was not found for this key." | Select another model, or select **Refresh the model list**. |
+| "The extension could not reach api.anthropic.com" (or api.openai.com) | Check the network; allow direct access in the options; a company proxy can block the API. |
+| "Your organization turned off Ask AI." | An admin set the `aiDisabled` policy. |
+| "Your organization does not permit ..." | An admin limited the providers with the `aiProviders` policy. Select the other provider. |
 
 If a question that you typed fails, it goes back into the box so you can send it again.
 
@@ -692,7 +725,7 @@ The **Speakers** table lists each speaker with their line count and talk time.
 
 - The checkbox includes or leaves out the speaker's lines.
 - **Rename** gives a speaker a new name, for example "Speaker 3" to "Dana Wu", or a full name to
-  a role. The new name is used everywhere: the conversation, the export, and Ask Claude. Renames
+  a role. The new name is used everywhere: the conversation, the export, and Ask AI. Renames
   are saved and apply to later meetings with that name too.
 
 ### Privacy
@@ -704,7 +737,7 @@ The **Speakers** table lists each speaker with their line count and talk time.
 | **Hide speaker names** | Speakers become Speaker 1, Speaker 2, and so on. |
 | **Custom redaction patterns** (options) | Regular expressions, one on each line. Each match becomes `[REDACTED]`; letter case does not matter. For example `Project\s+Falcon` or `\b\d{3}-\d{2}-\d{4}\b`. |
 
-The privacy settings apply to the export **and** to what goes to Claude. The Conversation view
+The privacy settings apply to the export **and** to what goes to Claude or ChatGPT. The Conversation view
 shows the original text.
 
 ### Preview, copy, and download
@@ -728,7 +761,7 @@ Teams do not protect it. **I understand** accepts it one time.
 - a WebVTT file (`.vtt`), for example the transcript that Teams lets you download;
 - a JSON file: a Recap Export JSON export, or the transcript JSON of Teams/Stream.
 
-All formats, filters, speaker renames, bookmarks, notes, and Ask Claude work on the imported
+All formats, filters, speaker renames, bookmarks, notes, and Ask AI work on the imported
 file. **Save to library** keeps it in Saved meetings.
 
 ## Options reference
@@ -788,18 +821,20 @@ them, and those controls are off.
 | Each project: name, background, **Delete project** | See [Projects](#projects). |
 | **Add project** | Creates a project. |
 
-### Ask Claude
+### Ask AI
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Turn on Ask Claude | Off | Shows Ask Claude in the side panel and the line menu. |
-| API key: **Save key**, **Test key**, **Remove key** | No key | The key stays in this profile. The Teams page never gets it. |
-| Keep the key after the browser closes | On | Off: the key is kept only until the browser closes. |
-| Model | Claude Opus 5.5 | See [Choose a model](#choose-a-model-and-an-effort). |
+| Turn on Ask AI | Off | Shows Ask AI in the side panel and the line menu. |
+| Provider | Claude (Anthropic) | Claude (Anthropic) or ChatGPT (OpenAI). |
+| API key: **Save key**, **Test key**, **Remove key** | No key | One key for each provider. The key stays in this profile. The Teams page never gets it. |
+| Model | Claude Opus 5.5 / GPT-6.2 Sol | One model for each provider. See [Choose a model](#choose-a-model-and-an-effort). |
+| **Refresh the model list** | (button) | Adds the models that your key can use, new ones included. |
+| Direct access / **Turn off direct access** | Asked when you save a key | The permission for the provider's API host. |
+| Keep the keys after the browser closes | On | Off: the keys are kept only until the browser closes. |
 | Effort | Low | |
-| Let Claude search the web | On | For **Research**, **Verify**, and **Cite**. |
-| Direct access / **Turn off direct access** | Asked when you save a key | The api.anthropic.com permission. |
-| Show the Ask Claude notice again | (button) | |
+| Let the AI search the web | On | For **Research**, **Verify**, and **Cite**. |
+| Show the Ask AI notice again | (button) | |
 
 ### Alerts
 
@@ -878,22 +913,25 @@ print(talk_ms.sort_values(ascending=False) / 60000)  # minutes
 
 ## Privacy and security
 
-- **No server.** The extension makes no network requests, except Ask Claude when you turn it on.
-  The manifest's content security policy permits only `https://api.anthropic.com`, so a reviewer
-  can verify that no other host is possible. Only the side panel and the options page call the
-  Claude API; the content script on the Teams page has no access to the key.
-- **Ask Claude** (off by default) sends the meeting text, your notes, the project background,
-  and your question to Anthropic only when you ask. The privacy settings apply first. The API
-  key is in `chrome.storage.local` of this profile, or, with **Keep the key after the browser
-  closes** off, in `chrome.storage.session` until the browser closes.
+- **No server.** The extension makes no network requests, except Ask AI when you turn it on.
+  The manifest's content security policy permits only `https://api.anthropic.com` and
+  `https://api.openai.com`, so a reviewer can verify that no other host is possible. Only the
+  side panel and the options page call these APIs; the content script on the Teams page has no
+  access to the keys.
+- **Ask AI** (off by default) sends the meeting text, your notes, the project background, and
+  your question to the selected provider (Anthropic or OpenAI) only when you ask. The privacy
+  settings apply first. The API keys are in `chrome.storage.local` of this profile, or, with
+  **Keep the keys after the browser closes** off, in `chrome.storage.session` until the browser
+  closes.
 - **Settings** stay in `chrome.storage.local`. They do not sync to an account.
 - **Per-tab data:** the last capture of each tab and its recorded captions stay in
   `chrome.storage.session`. Chrome deletes them when the browser closes; the extension deletes
   them when the tab closes.
 - **Saved meetings** (on by default) keeps each recording, with your bookmarks, notes, and chat,
   in `chrome.storage.local` of this profile until the retention period ends or you delete it.
-- **Permissions:** the optional `https://api.anthropic.com/*` host permission lets Chrome skip
-  the CORS check for the Claude API; Chrome asks for it when you save or test a key. Desktop
+- **Permissions:** the optional `https://api.anthropic.com/*` and `https://api.openai.com/*`
+  host permissions let Chrome skip the CORS check for these APIs; Chrome asks for one when you
+  save or test a key of that provider. Desktop
   alerts use the optional `notifications` permission; Chrome asks only when you turn the
   alerts on.
 - The extension does not read, store, or send access tokens or cookies.
@@ -905,12 +943,12 @@ print(talk_ms.sort_values(ascending=False) / 60000)  # minutes
 
 A saved file is outside Microsoft Teams. Your tenant's retention, data loss prevention, and
 eDiscovery rules do not apply to it. Tell the participants when you record captions or send a
-meeting to Claude, and follow your organization's rules.
+meeting to Claude or ChatGPT, and follow your organization's rules.
 
 ## For admins
 
 An admin can manage the extension with a Chrome policy (`chrome.storage.managed`): disable
-export, copy, caption recording, saved meetings, or Ask Claude; limit the formats; force
+export, copy, caption recording, saved meetings, or Ask AI; permit only one AI provider; limit the formats; force
 redaction; set redaction patterns; cap the retention; and replace the export notice. The
 [admin guide](docs/ADMIN.md) has the policy keys, an example policy file, and the permissions.
 
@@ -944,13 +982,18 @@ select **Back to this tab**.
 Chrome gives an unpacked extension from a new folder a new identity. Load it from the old folder
 again to see the old data.
 
-**Ask Claude says the key is refused, but it is new.**
-Check that you copied the whole key, and that the Console organization of the key has credits.
+**Ask AI says the key is refused, but it is new.**
+Check that you copied the whole key, that it is a key of the selected provider (a Claude key starts
+with `sk-ant-`), and that the account of the key has credits.
 
-**Can Ask Claude read meetings from other profiles?**
-No. Each profile has its own data and key.
+**Can Ask AI read meetings from other profiles?**
+No. Each profile has its own data and keys.
 
-**Does Ask Claude send anything when I only open the side panel?**
+**Can I use my ChatGPT Plus or Claude Pro subscription?**
+No. Ask AI needs an API key, which the provider bills on its own. See
+[Set it up](#set-it-up).
+
+**Does Ask AI send anything when I only open the side panel?**
 No. Only a question sends data.
 
 **Does the extension work in the Teams desktop app?**
@@ -960,20 +1003,20 @@ No. Join the meeting in Chrome.
 
 ```text
 src/
-  core/         model, time, transforms, exporters, parsers, settings, library, Ask Claude requests (no DOM, no chrome.*)
+  core/         model, time, transforms, exporters, parsers, settings, library, Ask AI requests for Claude and OpenAI, model lists (no DOM, no chrome.*)
   content/      content script: adapters, capture loop, caption recorder, meeting detection, page control
   injected/     MAIN-world network observer (optional)
   background/   service worker: storage writes, library, alerts, shortcuts
-  sidepanel/    conversation, Ask Claude chat, saved meetings, preview, export, import
+  sidepanel/    conversation, Ask AI chat, saved meetings, preview, export, import
   popup/        toolbar popup
   options/      options page
-  shared/       messages, storage, library, Claude API client, clipboard and download actions
+  shared/       messages, storage, library, Claude and OpenAI API clients, API keys, clipboard and download actions
 tests/
-  unit/         Vitest tests of core/ and Ask Claude
+  unit/         Vitest tests of core/, Ask AI, and the model lists
   dom/          jsdom tests of the adapters, the capture loop, the caption recorder, and the conversation
-  e2e/          browser test with the built extension, a mock Teams page, and a mock Claude API
+  e2e/          browser test with the built extension, a mock Teams page, and mock Claude and OpenAI APIs
   fixtures/     the mock pages. All content is synthetic.
-scripts/        build.sh, release.sh, make-icons.py
+scripts/        build.sh, release.sh, make-icons.py, update-models.ts
 docs/           ADMIN.md
 ```
 
@@ -1009,6 +1052,17 @@ To publish a release:
 
 Do not commit `dist/` or `release/`; they are build output.
 
+**Model list updates.** A second workflow
+([`.github/workflows/models.yml`](.github/workflows/models.yml)) runs each Monday and on demand
+(Actions tab > **Update models** > **Run workflow**). It asks the models endpoints of Anthropic
+and OpenAI which models exist, keeps the ones that answer questions (no audio, image, embedding,
+or dated snapshot models), and writes them to `src/core/models.json`. When the list changed, it
+runs all checks, including the browser test, and commits the new list to `main`; the next
+release ships it. Listing models is free. The workflow needs the repository secrets
+`ANTHROPIC_API_KEY` and `OPENAI_API_KEY` (Settings > Secrets and variables > Actions); without
+a key it keeps that provider's list. It warns when a provider no longer lists the default model.
+Run it on your computer with `ANTHROPIC_API_KEY=... OPENAI_API_KEY=... npm run update-models`.
+
 The build bundles each entry point with esbuild into plain ASCII JavaScript (Chrome refuses some
 Unicode in content scripts). The side panel and the options page share one chunk with the
 Claude SDK. The output is not minified, so that a reviewer can read it.
@@ -1031,7 +1085,7 @@ transcripts.
   (`#hangup-button` and similar). They are not verified on a live meeting yet.
 - **Turn on captions** sends the Teams shortcut to the page. If a Teams version ignores it, the
   button uses the menu; menu labels in other languages than English are not matched.
-- Ask Claude sends the whole meeting so far with each question. A long meeting costs more for
+- Ask AI sends the whole meeting so far with each question. A long meeting costs more for
   each question.
 - During a live meeting, a cited line that the captions changed later can show different text
   than the answer quotes.

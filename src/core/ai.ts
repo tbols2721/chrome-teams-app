@@ -9,45 +9,36 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { speakerName, type Transcript } from './model';
 import { segmentKey, type Project } from './library';
 import { formatShort } from './time';
-import type { AiEffort, AiModel } from './settings';
+import type { AiEffort } from './settings';
+import { CLAUDE_PRICES } from './models';
 
 type CreateParams = Anthropic.Beta.Messages.MessageCreateParamsStreaming;
 type MessageParam = Anthropic.Beta.Messages.BetaMessageParam;
 type Message = Anthropic.Beta.Messages.BetaMessage;
 type TextBlockParam = Anthropic.Beta.Messages.BetaTextBlockParam;
 
-export const AI_MODEL_LABELS: Record<AiModel, string> = {
-  'claude-opus-5-5': 'Claude Opus 5.5: best answers ($4 / $20)',
-  'claude-sonnet-5-5': 'Claude Sonnet 5.5: faster ($2 / $10)',
-  'claude-haiku-5-5': 'Claude Haiku 5.5: fastest, lowest cost ($0.10 / $0.50)',
-};
-
-/**
- * Prices in US dollars for one million tokens: input, output, cache read, cache
- * write (5 minutes). An estimate for the user; web searches are not in it.
- */
-const PRICES: Record<AiModel, { input: number; output: number; cacheRead: number; cacheWrite: number }> = {
-  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
-  'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
-};
-
 /** Models with the server-side fallback for a declined request. */
-const FALLBACK_MODELS: AiModel[] = ['claude-opus-5-5', 'claude-sonnet-5-5'];
+const FALLBACK_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5'];
 export const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 export const MAX_TOKENS = 64_000;
 export const MAX_WEB_SEARCHES = 5;
 /** "What did I miss?" covers this many minutes. */
 export const MISSED_MINUTES = 10;
 
-export const SYSTEM_PROMPT = [
+/** The rules of both providers. */
+export const BASE_PROMPT = [
   'You help the user follow and understand a Microsoft Teams meeting.',
-  'The meeting transcript is the document in the first user message. Each block is one line: its time, its speaker, and what was said.',
   'The lines come from live captions or a meeting transcript, so a word can be misheard. When a word seems wrong, say what was probably meant.',
-  'Base every statement about the meeting on the transcript, and cite the lines that you use.',
   'When the transcript does not answer a question, say so plainly. Do not guess what someone said.',
   'For facts outside the meeting, and when the user asks you to research, verify, or find sources, use web search when it is available and cite the sources. When web search is not available, answer from what you know and say that you could not check sources.',
   'Write short answers: a few sentences or a short list. Use plain text with simple "-" lists; no tables.',
+];
+
+export const SYSTEM_PROMPT = [
+  BASE_PROMPT[0],
+  'The meeting transcript is the document in the first user message. Each block is one line: its time, its speaker, and what was said.',
+  'Base every statement about the meeting on the transcript, and cite the lines that you use.',
+  ...BASE_PROMPT.slice(1),
 ].join('\n');
 
 // --- Quick actions and line actions --------------------------------------------
@@ -152,7 +143,7 @@ export interface AskInput {
   project: Project | null;
   /** The earlier turns of this chat, oldest first, then the new question last. */
   turns: ChatTurn[];
-  model: AiModel;
+  model: string;
   effort: AiEffort;
   webSearch: boolean;
 }
@@ -175,7 +166,7 @@ export function transcriptDocument(transcript: Transcript): TranscriptDocument {
   return { blocks, keys };
 }
 
-function aboutMeeting(transcript: Transcript): string {
+export function aboutMeeting(transcript: Transcript): string {
   const parts = [`Meeting: ${transcript.meeting.title}`];
   if (transcript.meeting.start) parts.push(`Started: ${transcript.meeting.start}`);
   parts.push(`Lines: ${transcript.segments.length}`);
@@ -183,7 +174,7 @@ function aboutMeeting(transcript: Transcript): string {
   return parts.join('\n');
 }
 
-function notesText(transcript: Transcript): string {
+export function notesText(transcript: Transcript): string {
   const parts: string[] = [];
   if (transcript.notes.length > 0) parts.push(`Notes and bookmarks:\n${transcript.notes.map((line) => `- ${line}`).join('\n')}`);
   if (transcript.tasks.length > 0) parts.push(`Action items marked by the user:\n${transcript.tasks.map((line) => `- ${line}`).join('\n')}`);
@@ -265,8 +256,8 @@ export interface Answer {
   citedKeys: string[];
   stopReason: string | null;
   webSearches: number;
-  /** Estimated cost in US dollars. */
-  cost: number;
+  /** Estimated cost in US dollars. Null when the price of the model is not known. */
+  cost: number | null;
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
@@ -274,7 +265,7 @@ export interface Answer {
   model: string;
 }
 
-function safeUrl(url: string): string | null {
+export function safeUrl(url: string): string | null {
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
@@ -284,7 +275,7 @@ function safeUrl(url: string): string | null {
 }
 
 /** Reads the text and the citations of an answer. Line citations become line keys. */
-export function readAnswer(message: Message, document: TranscriptDocument, model: AiModel, transcript: Transcript): Answer {
+export function readAnswer(message: Message, document: TranscriptDocument, model: string, transcript: Transcript): Answer {
   const parts: AnswerPart[] = [];
   const cited: string[] = [];
   for (const block of message.content) {
@@ -322,9 +313,10 @@ export function readAnswer(message: Message, document: TranscriptDocument, model
   const cacheWrite = usage.cache_creation_input_tokens ?? 0;
   // Haiku costs 5 times more for a prompt over 100K tokens.
   const scale = model === 'claude-haiku-5-5' && input + cacheRead + cacheWrite > 100_000 ? 5 : 1;
-  const base = PRICES[model];
-  const price = { input: base.input * scale, output: base.output * scale, cacheRead: base.cacheRead * scale, cacheWrite: base.cacheWrite * scale };
-  const cost = (input * price.input + output * price.output + cacheRead * price.cacheRead + cacheWrite * price.cacheWrite) / 1_000_000;
+  const base = CLAUDE_PRICES[model];
+  const cost = base
+    ? (input * base.input + output * base.output + cacheRead * base.cacheRead + cacheWrite * base.cacheWrite) * scale / 1_000_000
+    : null;
   return {
     parts,
     citedKeys: cited,
@@ -353,6 +345,11 @@ export function stopNote(stopReason: string | null): string | null {
     default:
       return null;
   }
+}
+
+/** The cost of an answer, or its tokens when the price is not known. */
+export function costText(answer: Answer): string {
+  return answer.cost === null ? `${(answer.inputTokens + answer.outputTokens).toLocaleString('en-US')} tokens` : formatCost(answer.cost);
 }
 
 export function formatCost(dollars: number): string {

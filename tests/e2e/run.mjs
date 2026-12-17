@@ -105,6 +105,45 @@ await context.route('https://api.anthropic.com/**', async (route) => {
   return route.fulfill({ status: 404, headers: CORS, body: '{}' });
 });
 
+// A mock OpenAI API (Responses): a streamed answer with a line citation, and the model list.
+const openaiRequests = [];
+function openaiAnswer(model) {
+  const text = 'The action item is on the second line [L2].';
+  const base = { id: 'resp_e2e', object: 'response', created_at: 1765900000, model, output: [], usage: null, error: null, incomplete_details: null };
+  const part = { type: 'output_text', text, annotations: [] };
+  const item = { type: 'message', id: 'msg_e2e', role: 'assistant', status: 'completed', content: [part] };
+  const at = { item_id: 'msg_e2e', output_index: 0, content_index: 0 };
+  const events = [
+    ['response.created', { response: { ...base, status: 'in_progress' } }],
+    ['response.output_item.added', { output_index: 0, item: { ...item, status: 'in_progress', content: [] } }],
+    ['response.content_part.added', { ...at, part: { type: 'output_text', text: '', annotations: [] } }],
+    ['response.output_text.delta', { ...at, delta: text }],
+    ['response.output_text.done', { ...at, text }],
+    ['response.content_part.done', { ...at, part }],
+    ['response.output_item.done', { output_index: 0, item }],
+    ['response.completed', { response: { ...base, status: 'completed', output: [item], usage: { input_tokens: 900, input_tokens_details: { cached_tokens: 0 }, output_tokens: 30, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 930 } } }],
+  ];
+  return events.map(([type, data], index) => `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: index, ...data })}\n\n`).join('');
+}
+await context.route('https://api.openai.com/**', async (route) => {
+  const request = route.request();
+  if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+  const url = new URL(request.url());
+  if (url.pathname === '/v1/models') {
+    const data = [
+      { id: 'gpt-7-sol', object: 'model', created: 2000000000, owned_by: 'openai' },
+      { id: 'whisper-1', object: 'model', created: 1, owned_by: 'openai' },
+    ];
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: JSON.stringify({ object: 'list', data }) });
+  }
+  if (url.pathname === '/v1/responses') {
+    const body = request.postDataJSON();
+    openaiRequests.push({ body, headers: await request.allHeaders() });
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'text/event-stream', body: openaiAnswer(body.model) });
+  }
+  return route.fulfill({ status: 404, headers: CORS, body: '{}' });
+});
+
 const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
 const extensionId = new URL(worker.url()).host;
 const step = (name) => console.log(`ok - ${name}`);
@@ -462,7 +501,7 @@ try {
   await quiet.close();
   step(`captions off: the page warns, "Turn on captions" starts them, and the end saves and downloads ${ended.suggestedFilename()}`);
 
-  // 7c. Projects and Ask Claude with a mock Claude API.
+  // 7c. Projects and Ask AI with a mock Claude API.
   const projectOptions = await context.newPage();
   watch(projectOptions);
   await projectOptions.goto(`chrome-extension://${extensionId}/options/index.html`);
@@ -479,7 +518,7 @@ try {
   await projectOptions.close();
   step('the options page adds a project with a background, and new meetings go to it');
 
-  // The user turned on Ask Claude and saved a key (the key is a test value, set in storage).
+  // The user turned on Ask AI and saved a key (the key is a test value, set in storage).
   await patchSettings({ aiEnabled: true, redactEmail: true });
   await worker.evaluate(() => chrome.storage.local.set({ 'ai:key': 'sk-ant-test-e2e' }));
   const aiPanel = await context.newPage();
@@ -535,6 +574,56 @@ try {
   const storedChat = await poll(() => local(`chat:${askedId}`), (value) => value?.turns?.length === 4, 'the chat is saved');
   assert.equal(storedChat.turns[1].answer.citedKeys.length, 1);
   await aiPanel.screenshot({ path: path.join(shots, '13-ask-claude.png'), fullPage: true });
+  // 7d. ChatGPT: the options select the provider and refresh the model list; the panel asks OpenAI.
+  const aiOptions = await context.newPage();
+  watch(aiOptions);
+  await aiOptions.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await worker.evaluate(() => chrome.storage.local.set({ 'ai:key:openai': 'sk-test-e2e-openai' }));
+  await aiOptions.getByLabel('Provider').selectOption('openai');
+  await poll(() => local('settings'), (value) => value?.aiProvider === 'openai' && value.aiNoticeAccepted === false, 'the provider is saved and the notice shows again');
+  await aiOptions.getByText(/Get a key in the OpenAI Platform/).waitFor();
+  await aiOptions.getByRole('button', { name: 'Refresh the model list' }).click();
+  await aiOptions.getByText('1 model is available to your key.').waitFor();
+  const modelOptions = await aiOptions.getByLabel('Model', { exact: true }).locator('option').allInnerTexts();
+  assert.ok(modelOptions[0].startsWith('GPT-6.2 Sol'), 'the recommended model comes first');
+  assert.ok(modelOptions.includes('GPT-7 Sol'), 'a new model of the account shows');
+  assert.ok(!modelOptions.some((text) => /whisper/i.test(text)), 'models that do not answer questions are left out');
+  await aiOptions.screenshot({ path: path.join(shots, '14-options-ask-ai.png'), fullPage: true });
+  await aiOptions.close();
+  step('the options select ChatGPT and refresh the model list from the account');
+
+  await aiPanel.reload();
+  await aiPanel.getByText(/^Saved meetings \(2\)$/).click();
+  await aiPanel.getByLabel('Show the meetings of').selectOption(projectId);
+  await aiPanel.locator('.library .saved').getByRole('button', { name: 'Open' }).click();
+  await aiPanel.getByText('A saved meeting.').waitFor();
+  await aiPanel.getByText('Ask ChatGPT', { exact: true }).waitFor();
+  await aiPanel.getByRole('button', { name: 'Action items' }).click();
+  await aiPanel.getByText(/Ask ChatGPT sends the text of this meeting/).waitFor();
+  assert.equal(openaiRequests.length, 0, 'nothing goes to OpenAI before the notice');
+  await aiPanel.getByRole('button', { name: 'Send', exact: true }).click();
+  // The answer streams as text; when it ends, its line number becomes a source button.
+  await aiPanel.locator('.chat .answer').nth(2).locator('.cite').waitFor();
+  const openaiAnswerText = await aiPanel.locator('.chat .answer').nth(2).innerText();
+  assert.match(openaiAnswerText, /The action item is on the second line/);
+  assert.ok(!openaiAnswerText.includes('[L2]'), 'the line number becomes a source button');
+  assert.equal(await aiPanel.locator('.chat .answer').nth(2).locator('.cite').count(), 1);
+  const openaiSent = openaiRequests[0];
+  assert.equal(openaiSent.headers.authorization, 'Bearer sk-test-e2e-openai');
+  assert.equal(openaiSent.body.model, 'gpt-6.2-sol');
+  assert.equal(openaiSent.body.store, false);
+  assert.equal(openaiSent.body.stream, true);
+  assert.deepEqual(openaiSent.body.reasoning, { effort: 'low' });
+  assert.deepEqual(openaiSent.body.tools, [{ type: 'web_search' }]);
+  assert.ok(openaiSent.body.instructions.includes('Casey Moss is their buyer'), 'the project background goes with the question');
+  assert.match(openaiSent.body.input[0].content[0].text, /\[L4\]/);
+  assert.ok(!JSON.stringify(openaiSent.body).includes('@example.com'), 'the redaction applies before the text goes');
+  assert.equal(claudeRequests.length, 2, 'nothing goes to Claude when ChatGPT is selected');
+  await aiPanel.locator('.chat .answer').nth(2).locator('.cite').click();
+  await aiPanel.locator('.conversation .line.flash').waitFor();
+  await aiPanel.screenshot({ path: path.join(shots, '15-ask-chatgpt.png'), fullPage: true });
+  step('with ChatGPT selected, the panel asks OpenAI after its notice; a line number becomes a source that goes to the line');
+
   // Delete the meeting: its chat goes with it.
   await aiPanel.locator('.library .saved').getByRole('button', { name: 'Delete' }).click();
   await aiPanel.locator('.library .saved').getByRole('button', { name: 'Delete now' }).click();
