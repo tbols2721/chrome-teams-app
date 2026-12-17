@@ -59,7 +59,8 @@ tests/
   e2e/run.mjs   Playwright with the built extension in Chrome for Testing
   perf/run.mjs  speed test (budgets.json: the limits)
   fixtures/     mock Teams pages. Synthetic content only.
-scripts/        build.sh, release.sh, make-icons.py, update-models.ts
+scripts/        build.sh, update.sh (pull and build a user's copy), release.sh, make-icons.py,
+                update-models.ts
 .github/workflows/build.yml   CI and releases
 .github/workflows/models.yml  weekly update of the built-in model list
 ```

@@ -121,9 +121,14 @@ Then load the extension:
 
 To update a build from the source:
 
-1. `git pull`, then `scripts/build.sh` (or `npm run build`).
+1. Run `scripts/update.sh` in the folder that Chrome loads (see below). It gets the newest
+   version from GitHub, checks it, and builds `dist/`. It stops, and changes nothing, if you
+   changed files in the folder. (By hand: `git pull`, then `scripts/build.sh`.)
 2. On `chrome://extensions`, select the reload arrow on the **Recap Export** card.
 3. Load the Teams tabs again, so that they get the new content script.
+
+Not sure which folder Chrome loads? Select **Details** on the **Recap Export** card: **Source**
+shows it. `scripts/update.sh` prints the folder it built, to compare.
 
 Your settings and saved meetings stay when you reload. They do **not** stay if you remove the
 extension, or load it from a different folder: Chrome gives an unpacked extension from a new
