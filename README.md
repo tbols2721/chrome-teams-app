@@ -86,6 +86,11 @@ scripts/build.sh          # installs the packages, type checks, runs the tests, 
 1. Open `chrome://extensions`.
 2. Turn on **Developer mode** (top right).
 3. Select **Load unpacked** and select the `dist` folder of the project.
+
+> **"Manifest file is missing or unreadable"?** You selected the source folder (for example the
+> `chrome-teams-app-main` folder of a GitHub ZIP download). The source has no extension in it
+> until you build it. Run `npm install && npm run build` in that folder, then select its `dist`
+> folder.
 4. Pin the extension: select the puzzle icon in the toolbar, then the pin next to
    **Recap Export**.
 
