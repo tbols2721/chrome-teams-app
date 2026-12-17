@@ -1,0 +1,97 @@
+# Build and test on each push and pull request. A version tag (v1.2.3) also
+# publishes a GitHub release with the extension ZIP and its checksum.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install the browser for the end-to-end test
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright-core install --with-deps chromium
+          echo "CHROME=$(node -p "require('playwright-core').chromium.executablePath()")" >> "$GITHUB_ENV"
+
+      # Type check, unit and DOM tests, build, the browser test, then the ZIP.
+      - name: Check, test, and package
+        run: xvfb-run -a scripts/release.sh --e2e
+
+      - name: Keep the extension ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: recap-export
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches the version
+        run: |
+          version="$(jq -r .version package.json)"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::The tag is ${GITHUB_REF_NAME}, but package.json has version ${version}."
+            exit 1
+          fi
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: recap-export
+          path: release/
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="recap-export-${VERSION}.zip"
+          sum="$(cut -d' ' -f1 "release/${zip}.sha256")"
+          cat > notes.md <<EOF
+          ## Install
+
+          1. Download **${zip}** below. Do not use "Source code": that is the code before the build, and Chrome cannot load it.
+          2. Open \`chrome://extensions\` and turn on **Developer mode** (top right).
+          3. Drag the ZIP onto the page. If your Chrome does not accept the drop, unzip it to a folder that you keep, select **Load unpacked**, and select that folder.
+
+          See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for the full guide.
+
+          SHA-256 of the ZIP: \`${sum}\`
+          EOF
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "release/${zip}" "release/${zip}.sha256" --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" "release/${zip}" "release/${zip}.sha256" \
+              --title "Recap Export ${VERSION}" --notes-file notes.md --generate-notes --verify-tag
+          fi

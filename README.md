@@ -1,5 +1,7 @@
 # Recap Export
 
+[![Build](https://github.com/tbols2721/chrome-teams-app/actions/workflows/build.yml/badge.svg)](https://github.com/tbols2721/chrome-teams-app/actions/workflows/build.yml)
+
 Recap Export is a Chrome extension (Manifest V3) for Microsoft Teams in the browser. It:
 
 - **exports meeting transcripts** from the Teams recap to text, Markdown, AI-ready text,
@@ -983,9 +985,28 @@ npm run e2e               # browser test; set CHROME to Chrome for Testing or Ch
 scripts/release.sh --e2e  # all checks, then release/recap-export-<version>.zip and a checksum
 ```
 
-To publish a release: set the same version in `package.json` and `src/manifest.json`, run
-`scripts/release.sh --e2e`, then attach `release/recap-export-<version>.zip` and its `.sha256`
-file to a GitHub release (`gh release create v<version> release/recap-export-<version>.zip*`).
+### Build pipeline
+
+GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml)) runs on each push
+to `main` and each pull request: type check, unit and DOM tests, build, the browser test in
+Chrome for Testing, and the release ZIP. The ZIP of each run is kept for 30 days as the
+**recap-export** artifact of the run (Actions tab > the run > Artifacts).
+
+To publish a release:
+
+1. Set the new version in `package.json` and `src/manifest.json` (the same number), commit,
+   and push to `main`.
+2. Tag the commit and push the tag:
+
+   ```bash
+   git tag v0.5.0
+   git push origin v0.5.0
+   ```
+
+3. The pipeline runs all checks, checks that the tag matches the version, and publishes the
+   GitHub release with `recap-export-0.5.0.zip`, its checksum, install steps, and the list of
+   changes. If a check fails, no release is published.
+
 Do not commit `dist/` or `release/`; they are build output.
 
 The build bundles each entry point with esbuild into plain ASCII JavaScript (Chrome refuses some
