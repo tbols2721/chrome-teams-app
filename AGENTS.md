@@ -27,11 +27,13 @@ src/
   core/         pure logic: model, time, transforms, exporters, parsers, settings,
                 library (ids, projects, retention), ai (Claude request and answer),
                 ai-openai (OpenAI request and answer), models + models.json (providers,
-                model list), model-filter (shared with scripts/update-models.ts).
+                model list), model-filter (shared with scripts/update-models.ts),
+                participants (roster and attendance entries, merge, export lines).
                 No DOM, no chrome.* APIs. Most unit tests are here.
   content/      content script (IIFE, isolated world, all frames): adapters/ (custom,
                 Stream selectors, heuristic), capture.ts (scroll capture), captions.ts
                 (live caption recorder), meeting.ts (call detection, turn on captions),
+                roster.ts (People panel and attendance report),
                 widget.ts (page control in a closed shadow root), main.ts (wiring)
   injected/     MAIN-world network observer (optional network capture)
   background/   service worker: the only writer of the library, alerts, shortcuts, badge
@@ -216,7 +218,9 @@ Keep these in mind when a user reports a problem; they are listed in the README 
 
 - the Stream adapter on a live recap transcript;
 - the call-control selectors (meeting start and end), **Turn on captions**, desktop alerts;
-- Ask AI against the real Claude API and the real OpenAI API (tested against mocks).
+- Ask AI against the real Claude API and the real OpenAI API (tested against mocks);
+- the People panel and attendance report reader (`src/content/roster.ts`, tested against
+  `tests/fixtures/roster.ts` and the mock meeting with `people=1`).
 
 When Teams changes its page: write a synthetic fixture of the new structure, add an adapter in
 `src/content/adapters/`, add it to the chain in `adapters/index.ts`, and test it.

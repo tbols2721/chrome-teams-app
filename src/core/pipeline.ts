@@ -30,6 +30,7 @@ export function prepare(
     phone: settings.redactPhone || policy.forceRedaction,
     custom: [...policy.redactionPatterns, ...settings.redactCustom],
   });
+  if (policy.participantsDisabled) delete result.transcript.participants;
   return { transcript: result.transcript, redactions: result.count, invalidPatterns: result.invalid };
 }
 
@@ -37,6 +38,7 @@ export function exportOptions(settings: Settings): ExportOptions {
   return {
     timestamps: settings.timestamps,
     header: settings.header,
+    participants: settings.participants,
     merge: settings.merge,
     chunkTokens: settings.chunkTokens,
     chunkOverlapTokens: settings.chunkOverlapTokens,
@@ -76,9 +78,11 @@ export interface Rendered {
 
 export function renderExport(prepared: Transcript, format: FormatId, settings: Settings): Rendered {
   const exporter = getExporter(format);
+  // JSON has no header: the participant option applies to its data.
+  const data = settings.participants ? prepared : { ...prepared, participants: undefined };
   return {
     format,
-    data: exporter.render(prepared, exportOptions(settings)),
+    data: exporter.render(data, exportOptions(settings)),
     filename: buildFilename(settings.filenameTemplate, prepared, format),
     mime: exporter.mime,
     binary: exporter.binary,

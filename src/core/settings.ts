@@ -16,6 +16,8 @@ export interface Settings {
   defaultFormat: FormatId;
   timestamps: boolean;
   header: boolean;
+  /** The participant list at the top of an export (with the header). */
+  participants: boolean;
   merge: boolean;
   filenameTemplate: string;
   chunkTokens: number;
@@ -69,6 +71,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultFormat: 'md',
   timestamps: true,
   header: true,
+  participants: true,
   merge: true,
   filenameTemplate: '{title}_{date}',
   chunkTokens: 6000,
@@ -116,6 +119,8 @@ export interface Policy {
   aiDisabled: boolean;
   /** Claude cannot search the web. */
   aiWebSearchDisabled: boolean;
+  /** The extension does not read the People panel or the attendance report, and exports no participant list. */
+  participantsDisabled: boolean;
   /** The providers that the user can select. Empty: all. */
   aiProviders: AiProvider[];
   noticeText: string;
@@ -133,6 +138,7 @@ export const DEFAULT_POLICY: Policy = {
   libraryMaxDays: 0,
   aiDisabled: false,
   aiWebSearchDisabled: false,
+  participantsDisabled: false,
   aiProviders: [],
   noticeText: '',
 };
@@ -189,6 +195,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     defaultFormat: isFormatId(source.defaultFormat) ? source.defaultFormat : DEFAULT_SETTINGS.defaultFormat,
     timestamps: bool(source.timestamps, DEFAULT_SETTINGS.timestamps),
     header: bool(source.header, DEFAULT_SETTINGS.header),
+    participants: bool(source.participants, DEFAULT_SETTINGS.participants),
     merge: bool(source.merge, DEFAULT_SETTINGS.merge),
     filenameTemplate: template,
     chunkTokens: int(source.chunkTokens, DEFAULT_SETTINGS.chunkTokens, 200, 200_000),
@@ -243,6 +250,7 @@ export function sanitizePolicy(raw: unknown): Policy {
     libraryMaxDays: int(source.libraryMaxDays, 0, 0, 3650),
     aiDisabled: bool(source.aiDisabled, false),
     aiWebSearchDisabled: bool(source.aiWebSearchDisabled, false),
+    participantsDisabled: bool(source.participantsDisabled, false),
     aiProviders: Array.isArray(source.aiProviders)
       ? AI_PROVIDERS.filter((provider) => (source.aiProviders as unknown[]).includes(provider))
       : [],

@@ -65,6 +65,11 @@
       "description": "Replaces the notice that the user accepts before the first export.",
       "type": "string"
     },
+    "participantsDisabled": {
+      "title": "Disable the participant list",
+      "description": "The extension does not read the People panel of a meeting or the attendance report of a recap, and exports no participant list.",
+      "type": "boolean"
+    },
     "aiProviders": {
       "title": "Permitted Ask AI providers",
       "description": "The AI providers that the user can select: \"anthropic\" (Claude) and \"openai\" (ChatGPT). Empty or not set: both.",

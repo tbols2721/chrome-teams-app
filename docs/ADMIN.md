@@ -21,6 +21,11 @@ This guide is for a tenant admin who allows Recap Export on managed browsers.
   API (`api.openai.com`). The model can also search the web through the provider. Disable Ask
   AI with `aiDisabled`, only the web search with `aiWebSearchDisabled`, or permit only one
   provider with `aiProviders`. `exportDisabled` also disables it.
+- **Participant list:** the content script reads the People panel of a meeting (when the user
+  opens it) and the attendance report of a recap (Attendance tab): names, email addresses,
+  roles, and attendance times. It keeps them with the recording in the browser profile and puts
+  them at the top of the exports. The privacy settings and `forceRedaction` apply. Disable it
+  with `participantsDisabled`.
 - **Refresh the model list** in the options sends the user's key to the selected provider's
   models endpoint to list the models. It sends no meeting data.
 - It makes no other network requests. It does not read access tokens or cookies.
@@ -57,6 +62,7 @@ Chrome gives the policy to the extension through `chrome.storage.managed`. The s
 | `libraryMaxDays` | integer | The library deletes a meeting after this many days at the latest. 0 sets no limit. |
 | `aiDisabled` | boolean | The user cannot turn on Ask AI. No meeting text goes to an AI provider. |
 | `aiWebSearchDisabled` | boolean | Ask AI cannot search the web. |
+| `participantsDisabled` | boolean | The extension does not read the People panel or the attendance report, and exports no participant list. |
 | `aiProviders` | array of `"anthropic"`, `"openai"` | The providers that the user can select. Not set or empty: both. For example `["anthropic"]` permits only Claude. A provider that is not permitted is disabled in the options, and the side panel does not send to it. |
 | `noticeText` | text | Replaces the notice that the user accepts before the first export. |
 

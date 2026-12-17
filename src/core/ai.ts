@@ -11,6 +11,7 @@ import { segmentKey, type Project } from './library';
 import { formatShort } from './time';
 import type { AiEffort } from './settings';
 import { CLAUDE_PRICES } from './models';
+import { listParticipants, participantLine } from './participants';
 
 type CreateParams = Anthropic.Beta.Messages.MessageCreateParamsStreaming;
 type MessageParam = Anthropic.Beta.Messages.BetaMessageParam;
@@ -171,6 +172,11 @@ export function aboutMeeting(transcript: Transcript): string {
   if (transcript.meeting.start) parts.push(`Started: ${transcript.meeting.start}`);
   parts.push(`Lines: ${transcript.segments.length}`);
   if (transcript.capture.method === 'captions') parts.push('Source: live captions recorded in the browser');
+  // Names, roles, and attendance only: the email addresses do not help an answer.
+  const people = listParticipants(transcript.participants, transcript.speakers.map((speaker) => speaker.name));
+  if (transcript.participants && transcript.participants.length > 0) {
+    parts.push(`Participants (${people.length}):\n${people.map((item) => `- ${participantLine({ ...item, participant: { ...item.participant, email: undefined } })}`).join('\n')}`);
+  }
   return parts.join('\n');
 }
 

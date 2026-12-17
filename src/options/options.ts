@@ -392,6 +392,7 @@ function policySummary(policy: Policy): HTMLElement | null {
   if (policy.libraryMaxDays > 0) lines.push(`Saved meetings are deleted after ${policy.libraryMaxDays} days at the latest.`);
   if (policy.aiDisabled) lines.push('Ask AI is disabled.');
   if (policy.aiWebSearchDisabled) lines.push('Web search in Ask AI is disabled.');
+  if (policy.participantsDisabled) lines.push('The participant list is disabled.');
   if (policy.aiProviders.length > 0) lines.push(`Permitted Ask AI providers: ${policy.aiProviders.map((provider) => PROVIDERS[provider].name).join(', ')}.`);
   if (lines.length === 0) return null;
   return el('div', { class: 'warn' }, [
@@ -438,6 +439,12 @@ async function main(): Promise<void> {
     field('File name template', textInput('filenameTemplate', '{title}_{date}'), 'Tokens: {title}, {date}, {time}, {format}'),
     toggle('Include timestamps', 'timestamps'),
     toggle('Include the header (title, date, duration, speakers)', 'header'),
+    toggle(
+      'Include the participant list (everyone on the call, at the top)',
+      'participants',
+      policy.participantsDisabled,
+      'With the header. The list comes from the People panel of a meeting and the attendance report of a recap.',
+    ),
     toggle('Join consecutive lines of one speaker', 'merge'),
     field('Chunk size (tokens)', numberInput('chunkTokens'), 'For "Chunked AI text". One token is approximately 4 characters.'),
     field('Chunk overlap (tokens)', numberInput('chunkOverlapTokens')),

@@ -28,8 +28,11 @@ import { keywordMatcher, transcriptId } from '../core/library';
 import { loadAnnotations } from '../shared/library';
 import { captionAreaPresent, inCall, turnOnCaptions } from './meeting';
 import { readMeetingMeta } from './meta';
+import { mergeParticipants, sanitizeParticipants, type Participant } from '../core/participants';
+import { readParticipants } from './roster';
 import { Widget } from './widget';
 
+const PARTICIPANT_SCAN_INTERVAL_MS = 2000;
 const DETECT_MIN_INTERVAL_MS = 1200;
 const CAPTION_SCAN_INTERVAL_MS = 300;
 const CAPTION_SAVE_INTERVAL_MS = 3000;
@@ -70,6 +73,9 @@ let captionLiveTimer: ReturnType<typeof setTimeout> | undefined;
 let captionsAbsentSince = 0;
 /** The recording of an earlier meeting in this tab, until the user saves or deletes it. */
 let previousRecording: CaptionSnapshot | null = null;
+/** The people that the page listed (People panel, attendance report) since this recording started. */
+let participants: Participant[] = [];
+let participantTimer: ReturnType<typeof setTimeout> | undefined;
 let librarySaveTimer: ReturnType<typeof setTimeout> | undefined;
 let meetingTimer: ReturnType<typeof setInterval> | undefined;
 /** Call controls were in the page since the last meeting end. */
@@ -120,6 +126,7 @@ function ensureWidget(): Widget {
           clearTimeout(librarySaveTimer);
           librarySaveTimer = undefined;
           recorder.clear();
+          participants = [];
           clearTimeout(captionSaveTimer);
           captionSaveTimer = undefined;
           void send({ type: 'captions-clear' });
@@ -170,7 +177,7 @@ function report(): void {
   if (visible) {
     const current = ensureWidget();
     current.lockCopy(policy.clipboardDisabled);
-    current.setCaptions(captionsOn ? recorder.count : 0, recorder.isPaused, captionsOn && captionsLive);
+    current.setCaptions(captionsOn ? recorder.count : 0, recorder.isPaused, captionsOn && captionsLive, participants.length);
     current.setPrevious(captionsOn && previousRecording ? previousRecording.lines.length : 0);
     current.setCaptionsOff(captionsOn && captionsOffShown, turningOn);
     current.show();
@@ -363,10 +370,11 @@ function startNewMeeting(): void {
   captionsAbsentSince = 0;
   if (recorder.count === 0) return;
   if (!endHandled) saveToLibrary(true);
-  previousRecording = recorder.snapshot();
+  previousRecording = { ...recorder.snapshot(), participants };
   void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
   endHandled = false;
   recorder.clear();
+  participants = [];
   recorder.setPaused(false);
   widget?.setStatus('A new meeting started. The earlier recording is kept until you save or delete it.');
 }
@@ -389,7 +397,7 @@ function newMeetingByUser(): NewMeetingResponse {
   if (saved) {
     saveToLibrary(true);
   } else {
-    previousRecording = recorder.snapshot();
+    previousRecording = { ...recorder.snapshot(), participants };
     void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
   }
   // A meeting that the user ends is a meeting end: the download setting applies.
@@ -400,6 +408,7 @@ function newMeetingByUser(): NewMeetingResponse {
   void send({ type: 'captions-clear' });
   endHandled = false;
   recorder.clear();
+  participants = [];
   recorder.setPaused(false);
   const result = { ok: true, lines, saved };
   widget?.setStatus(newMeetingText(result), 'good');
@@ -430,7 +439,7 @@ function scheduleCaptionScan(): void {
 
 /** The recording with its end state, so a page load keeps both. */
 function currentSnapshot(): CaptionSnapshot {
-  return { ...recorder.snapshot(), ...(endHandled ? { ended: true } : {}) };
+  return { ...recorder.snapshot(), ...(participants.length > 0 ? { participants } : {}), ...(endHandled ? { ended: true } : {}) };
 }
 
 function saveCaptionsNow(): void {
@@ -454,6 +463,7 @@ async function restoreCaptions(adopted: CaptionSnapshot | null): Promise<void> {
   if (!isCaptionSnapshot(saved) || saved.lines.length === 0) return;
   if (Date.now() - saved.updatedAt > CAPTION_RESTORE_MAX_AGE_MS) return;
   recorder.restore(saved);
+  participants = policy.participantsDisabled ? [] : sanitizeParticipants(saved.participants);
   endHandled = saved.ended === true;
   // The captions were not on the page since the last change: the gap counts toward a new meeting.
   captionsAbsentSince = saved.updatedAt;
@@ -479,7 +489,8 @@ function captionModel(snapshot?: CaptionSnapshot): Transcript {
   }
   if (source.wasPaused) warnings.push('The recording was paused. The lines from the pause are not in the transcript.');
   if (source.hitLimit) warnings.push('The recording reached its line limit. Later lines are not in the transcript.');
-  return buildTranscript(source.rows(), {
+  const people = policy.participantsDisabled ? [] : snapshot ? sanitizeParticipants(snapshot.participants) : participants;
+  return withParticipants(buildTranscript(source.rows(), {
     meeting: {
       title: source.meetingTitle || readMeetingMeta(document).title,
       start: start > 0 ? localIso(start) : null,
@@ -490,7 +501,39 @@ function captionModel(snapshot?: CaptionSnapshot): Transcript {
     warnings,
     complete: !source.hitLimit,
     ...(start > 0 ? { recordingId: `rec-${start}` } : {}),
-  });
+  }), people);
+}
+
+function withParticipants(model: Transcript, people: Participant[]): Transcript {
+  return people.length > 0 ? { ...model, participants: people } : model;
+}
+
+/**
+ * Reads the People panel and the attendance report, at most once each 2
+ * seconds while the page changes. The lists are virtual: each read adds the
+ * people on the screen, so scrolling the list adds the others.
+ */
+function scheduleParticipantScan(): void {
+  if (participantTimer !== undefined || policy.participantsDisabled) return;
+  participantTimer = setTimeout(() => {
+    participantTimer = undefined;
+    scanParticipants();
+  }, PARTICIPANT_SCAN_INTERVAL_MS);
+}
+
+function scanParticipants(): void {
+  if (policy.participantsDisabled) return;
+  const read = readParticipants(document);
+  if (read.length === 0) return;
+  const merged = mergeParticipants(participants, read);
+  if (JSON.stringify(merged) === JSON.stringify(participants)) return;
+  participants = merged;
+  report();
+  if (recorder.count > 0) {
+    scheduleCaptionSave();
+    scheduleLibrarySave();
+    scheduleLivePush();
+  }
 }
 
 // The runtime object of this copy. A later copy can replace the global, so the
@@ -577,6 +620,11 @@ async function capture(): Promise<Transcript> {
     }
   }
 
+  if (model.capture.method !== 'captions' && !policy.participantsDisabled) {
+    // A recap: the attendance report (Attendance tab) or a People panel on the page.
+    scanParticipants();
+    model = withParticipants(model, mergeParticipants(model.participants ?? [], participants));
+  }
   const lines = model.segments.length;
   if (lines === 0) {
     widget?.setStatus('The capture found no transcript lines.', 'error');
@@ -738,6 +786,7 @@ async function init(adopted: CaptionSnapshot | null): Promise<void> {
     }
     // Caption text changes in place, so the recorder also needs text changes.
     scheduleCaptionScan();
+    scheduleParticipantScan();
     if (records.some((record) => record.type === 'childList')) scheduleDetect();
   });
   pageObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });

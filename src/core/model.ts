@@ -1,6 +1,7 @@
 // The transcript model. Each capture source writes this model.
 // Each exporter reads only this model.
 
+import type { Participant } from './participants';
 import { parseTimestamp } from './time';
 
 export const SCHEMA_VERSION = 1 as const;
@@ -50,6 +51,8 @@ export interface Transcript {
   notes: string[];
   tasks: string[];
   capture: CaptureInfo;
+  /** Everyone that the page listed in the meeting (People panel or attendance report), speakers or not. */
+  participants?: Participant[];
 }
 
 /** One row as a capture source reads it, before the model is built. */
@@ -209,7 +212,10 @@ export function isTranscript(value: unknown): value is Transcript {
       (segment.startMs === null || typeof segment.startMs === 'number') &&
       (segment.endMs === null || typeof segment.endMs === 'number'),
   );
-  return speakersOk && segmentsOk;
+  const participantsOk =
+    value.participants === undefined ||
+    (Array.isArray(value.participants) && value.participants.every((item) => isRecord(item) && typeof item.name === 'string'));
+  return speakersOk && segmentsOk && participantsOk;
 }
 
 export function speakerName(transcript: Transcript, id: string): string {

@@ -5,6 +5,7 @@ import { speakerName } from '../model';
 import { formatDuration, formatShort, isoDate } from '../time';
 import { mergeConsecutive, toBlocks } from '../transforms';
 import { zipStore } from '../zip';
+import { participantsOf } from './text';
 import type { ExportOptions } from './types';
 
 export function renderJson(transcript: Transcript): string {
@@ -90,6 +91,12 @@ export function renderDocx(transcript: Transcript, options: ExportOptions): Uint
     }
     for (const fact of facts) body.push(paragraph(run(fact, { color: '595959' }), 40));
     body.push(paragraph('', 160));
+    const people = participantsOf(transcript, options);
+    if (people.length > 0) {
+      body.push(paragraph(run(`Participants (${people.length})`, { bold: true, size: 28 }), 80));
+      for (const line of people) body.push(paragraph(run(`\u2022 ${line}`), 40));
+      body.push(paragraph('', 160));
+    }
   }
 
   const section = (title: string, items: string[]): void => {

@@ -634,13 +634,22 @@ try {
   // 7e. New meeting: the side panel ends the recording of the tab, saves it, and starts empty.
   const nextMeeting = await context.newPage();
   watch(nextMeeting);
-  await nextMeeting.goto('https://teams.microsoft.com/meeting?lines=3&step=15');
+  // The People panel is open: it lists one person who never speaks.
+  await nextMeeting.goto('https://teams.microsoft.com/meeting?lines=3&step=15&people=1');
   const newPanel = await context.newPage();
   watch(newPanel);
   await newPanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
   await nextMeeting.bringToFront();
   await nextMeeting.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
   await poll(() => newPanel.locator('.conversation .line').count(), (count) => count === 3, 'the side panel shows the 3 lines');
+  await poll(() => widgetText(nextMeeting), (text) => /Recording captions: 3 lines, 3 people/.test(text), 'the page control counts the people');
+  await newPanel.locator('summary', { hasText: 'Participants (3)' }).click();
+  await newPanel.getByText('Quinn Silent <quinn@example.org> - External - did not speak').waitFor();
+  // The export lists them at the top; step 7c turned on "Remove email addresses", so the preview has no addresses.
+  await poll(() => newPanel.locator('pre[aria-label="Preview"]').innerText(), (text) => text.includes('Participants (3)'), 'the preview lists the participants');
+  const previewText = await newPanel.locator('pre[aria-label="Preview"]').innerText();
+  assert.ok(previewText.includes('- Quinn Silent - External - did not speak'), previewText);
+  assert.ok(previewText.indexOf('Participants (3)') < previewText.indexOf('Caption line 1'), 'the list is at the top');
   const before = (await local('library:index'))?.length ?? 0;
   // Step 7b turned on the download at the end of a meeting: New meeting is a meeting end.
   const newMeetingDownload = nextMeeting.waitForEvent('download', { timeout: 15_000 });
@@ -654,6 +663,10 @@ try {
     'the 3 lines are saved as an ended meeting',
   );
   const threeId = savedThree.find((entry) => entry.lines === 3).id;
+  const savedPeople = (await local(`library:t:${threeId}`)).participants;
+  assert.deepEqual(savedPeople.map((person) => person.name), ['Avery Stone', 'Blake Rivers', 'Quinn Silent']);
+  assert.equal(savedPeople[0].email, 'avery.stone@example.com');
+  assert.equal(savedPeople[0].role, 'Organizer');
   // The page control counts from 0 again (its message is the one of the download).
   await poll(() => widgetText(nextMeeting), (text) => /Recording captions: 0 lines/.test(text), 'the page control starts a new recording');
   // The captions still on the screen are not recorded again; new captions start a new recording.
@@ -665,7 +678,7 @@ try {
   await newPanel.screenshot({ path: path.join(shots, '16-new-meeting.png'), fullPage: true });
   await newPanel.close();
   await nextMeeting.close();
-  step('New meeting saves the recording, downloads it, empties the side panel, and the next captions start a new recording');
+  step('the People panel lists a person who never speaks; New meeting saves the recording with its participants, downloads it, empties the side panel, and the next captions start a new recording');
 
   // 8. Popup page loads.
   const popup = await context.newPage();

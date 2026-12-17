@@ -13,7 +13,7 @@ import { buildTranscript } from '../../src/core/model';
 import { prepare } from '../../src/core/pipeline';
 import { DEFAULT_POLICY, DEFAULT_SETTINGS, sanitizePolicy, sanitizeSettings } from '../../src/core/settings';
 
-const OPTIONS = { timestamps: true, header: true, merge: false, chunkTokens: 6000, chunkOverlapTokens: 200 };
+const OPTIONS = { timestamps: true, header: true, participants: true, merge: false, chunkTokens: 6000, chunkOverlapTokens: 200 };
 
 function meeting(recordingId?: string) {
   return buildTranscript(

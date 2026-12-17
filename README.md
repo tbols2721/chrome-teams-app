@@ -29,6 +29,7 @@ own key.
 - [Export a meeting recap transcript](#export-a-meeting-recap-transcript)
 - [Record the live captions of a meeting](#record-the-live-captions-of-a-meeting)
 - [The Conversation view](#the-conversation-view)
+- [Participants](#participants)
 - [Bookmarks, action items, and notes](#bookmarks-action-items-and-notes)
 - [Saved meetings](#saved-meetings)
 - [Projects](#projects)
@@ -52,10 +53,11 @@ Version 0.5.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 138 tests pass. |
-| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
+| Unit and DOM tests | 152 tests pass. |
+| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, the participant list, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
+| Participant list (People panel, attendance report) | Passes on mock pages only. Not yet tested on a live Teams meeting or recap. |
 | Recap transcript capture | Not tested on a live recap. The selectors of the built-in Stream adapter come from public reports. The heuristic adapter and your own custom selectors are the fallback. |
 | Ask AI | Passes against mock APIs that send the documented stream events. Not yet tested against the real Claude API or the real OpenAI API: use **Options > Ask AI > Test key** first. The OpenAI model list was read from the real models endpoint (December 2026). |
 
@@ -386,6 +388,55 @@ speaker, and text of each line. Each speaker has a color.
 
 The search and filters here change only the view. To filter the export, use **Filter the
 export** and **Speakers** further down.
+
+## Participants
+
+An export starts with the list of everyone on the call, also the people who did not say
+anything. Each person has what Teams showed: the name, the email address, the role
+(**Organizer**, **Presenter**, **Attendee**), facts such as **Guest** or **External**, and, from an
+attendance report, the join time, the leave time, and the time in the meeting. The list also
+says who did not speak, and who was invited but did not join. For example:
+
+```text
+Participants (4)
+- Ana Ruiz <ana.ruiz@example.com> - Organizer - joined 3:00:05 PM, left 3:58:40 PM, in the meeting 58m 35s
+- Sam Lee <sam.lee@example.com> - Project manager
+- Dana Park - Guest - did not speak
+- Lee Chen - invited, did not join
+```
+
+### Where the list comes from
+
+Teams does not put the people of a meeting on the page until you open a list of them. The
+extension reads two lists:
+
+- **In a meeting: the People panel.** Open **People** in the Teams meeting once while the
+  recording runs. The extension adds everyone in the panel, and keeps them after they leave.
+  The People panel shows only the people on the screen, so in a large meeting, scroll the panel
+  once. The page control shows the count: **Recording captions: 42 lines, 6 people**. Teams
+  shows email addresses in the People panel only for some people (for example external
+  people), so the list of a live meeting often has names and roles only.
+- **After a meeting: the attendance report.** Open the recap of the meeting, select the
+  **Attendance** tab, then capture the transcript. The report has the email address, the join
+  and leave times, the time in the meeting, and the role of each person.
+
+The side panel shows the list in **Participants (N)**, above the conversation. Without a list,
+the extension lists the speakers only, and the side panel tells you how to get the others.
+
+### Turn it off, and privacy
+
+- **Participants** in the side panel's format options (or **Options > Export > Include the
+  participant list**) turns the list off in the exports. The JSON export follows it too.
+- The privacy settings apply to the list: **Remove email addresses** removes the addresses,
+  **Hide speaker names** turns the names into "Speaker N" and "Participant N" and removes the
+  addresses and facts, renames apply, and custom redaction patterns apply.
+- Ask AI gets the names, roles, and attendance of the list, never the email addresses.
+- An admin can turn the list off with the `participantsDisabled` policy: the extension then
+  does not read the People panel or the attendance report.
+
+The reader of the People panel and the attendance report goes by the labels and roles that
+Teams gives screen readers. It is tested on mock pages; it is not yet tested on a live Teams
+meeting or recap.
 
 ## Bookmarks, action items, and notes
 
@@ -728,6 +779,7 @@ of each line from the next line and the length of the text.
 | --- | --- | --- |
 | **Timestamps** | On | The time of each line in the text formats. |
 | **Header** | On | The title, date, duration, speakers, and line count at the top. |
+| **Participants** | On | With the header: the list of everyone on the call at the top. See [Participants](#participants). |
 | **Join lines of one speaker** | On | Lines that follow each other from the same speaker become one paragraph. |
 
 ### Filter the export
@@ -795,6 +847,7 @@ them, and those controls are off.
 | File name template | `{title}_{date}` | The name of each file. Tokens: `{title}`, `{date}`, `{time}`, `{format}`. |
 | Include timestamps | On | See [Format options](#format-options). |
 | Include the header | On | See [Format options](#format-options). |
+| Include the participant list | On | See [Participants](#participants). |
 | Join consecutive lines of one speaker | On | See [Format options](#format-options). |
 | Chunk size (tokens) | 6000 | The size of each part of **Chunked AI text**. One token is about 4 characters. |
 | Chunk overlap (tokens) | 200 | How much of the end of a part repeats at the start of the next, so no idea is cut in two. |

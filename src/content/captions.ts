@@ -18,6 +18,7 @@
 // in order, so the lines are not recorded two times. Translated captions use
 // the same elements, so the recorder saves the language that the user sees.
 
+import type { Participant } from '../core/participants';
 import type { RawRow } from '../core/model';
 
 /** Selectors in order of preference. The later ones are fallbacks from other Teams versions. */
@@ -59,6 +60,8 @@ export interface CaptionSnapshot {
   lines: CaptionLine[];
   /** The content script sets it when the meeting of this recording ended. */
   ended?: boolean;
+  /** The people that the page listed during this recording (the content script adds them). */
+  participants?: Participant[];
 }
 
 interface Binding {

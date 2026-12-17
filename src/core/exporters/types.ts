@@ -5,6 +5,8 @@ export type FormatId = 'txt' | 'md' | 'compact' | 'chunks' | 'vtt' | 'srt' | 'js
 export interface ExportOptions {
   timestamps: boolean;
   header: boolean;
+  /** The participant list in the header (with header on). */
+  participants: boolean;
   /** Join consecutive lines from the same speaker (plain text and Markdown). */
   merge: boolean;
   chunkTokens: number;

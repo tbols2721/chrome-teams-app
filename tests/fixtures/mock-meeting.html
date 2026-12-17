@@ -33,6 +33,35 @@
   };
   window.mockLine = (index) => `Caption line ${index + 1}, said by the speaker in this test.`;
 
+  // With people=1, the People panel is open: the speakers and one person who never speaks.
+  if (params.get('people')) {
+    const panel = document.createElement('aside');
+    panel.setAttribute('role', 'complementary');
+    panel.setAttribute('aria-label', 'Participants');
+    const tree = document.createElement('div');
+    tree.setAttribute('role', 'tree');
+    const people = [
+      ['Avery Stone', 'Organizer', 'avery.stone@example.com'],
+      ['Blake Rivers', '', ''],
+      ['Quinn Silent (External)', '', 'quinn@example.org'],
+    ];
+    for (const [name, role, email] of people) {
+      const entry = document.createElement('div');
+      entry.setAttribute('role', 'treeitem');
+      entry.setAttribute('aria-label', [name, role, 'Muted'].filter(Boolean).join(', '));
+      const label = document.createElement('span');
+      label.textContent = name;
+      if (email) label.title = email;
+      entry.append(label);
+      const more = document.createElement('button');
+      more.textContent = 'More options';
+      entry.append(more);
+      tree.append(entry);
+    }
+    panel.append(tree);
+    document.querySelector('main').append(panel);
+  }
+
   function region() {
     const wrapper = document.createElement('div');
     wrapper.setAttribute('data-tid', 'closed-caption-renderer-wrapper');

@@ -1,6 +1,7 @@
 // Text exporters: plain text, Markdown, compact AI text, and chunked AI text.
 
 import type { Transcript } from '../model';
+import { participantSection } from '../participants';
 import { formatDuration, formatShort, isoDate } from '../time';
 import { mergeConsecutive, toBlocks, type Block } from '../transforms';
 import type { ExportOptions } from './types';
@@ -17,6 +18,15 @@ function headerFields(transcript: Transcript): Array<[string, string]> {
   fields.push(['Lines', String(transcript.segments.length)]);
   if (!transcript.capture.complete) fields.push(['Warning', 'The capture is not complete.']);
   return fields;
+}
+
+/** The participant list of the header: everyone the page listed, with what it showed. */
+export function participantsOf(transcript: Transcript, options: ExportOptions): string[] {
+  if (!options.header || !options.participants) return [];
+  return participantSection(
+    transcript.participants,
+    transcript.speakers.map((speaker) => speaker.name),
+  );
 }
 
 /** The bookmarks, notes, and action items, as sections before the transcript. */
@@ -41,6 +51,8 @@ export function renderText(transcript: Transcript, options: ExportOptions): stri
     lines.push(transcript.meeting.title);
     for (const [label, value] of headerFields(transcript)) lines.push(`${label}: ${value}`);
     lines.push('');
+    const people = participantsOf(transcript, options);
+    if (people.length > 0) lines.push(`Participants (${people.length})`, ...people.map((line) => `- ${line}`), '');
   }
   const notes = noteSections(transcript, (title) => title, (text) => `- ${text}`);
   if (notes.length > 0) lines.push(...notes, 'Transcript');
@@ -57,6 +69,8 @@ export function renderMarkdown(transcript: Transcript, options: ExportOptions): 
     lines.push(`# ${transcript.meeting.title}`, '');
     for (const [label, value] of headerFields(transcript)) lines.push(`- **${label}:** ${value}`);
     lines.push('');
+    const people = participantsOf(transcript, options);
+    if (people.length > 0) lines.push(`## Participants (${people.length})`, '', ...people.map((line) => `- ${mdEscape(line)}`), '');
   }
   const notes = noteSections(transcript, (title) => `## ${title}\n`, (text) => `- ${text}`);
   if (notes.length > 0) lines.push(...notes, '## Transcript', '');
@@ -67,7 +81,12 @@ export function renderMarkdown(transcript: Transcript, options: ExportOptions): 
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
-function compactHeader(transcript: Transcript): string {
+/** Text of a list item: a name or an address must not become Markdown. */
+function mdEscape(text: string): string {
+  return text.replace(/([\\`*_[\]<>#|])/g, '\\$1');
+}
+
+function compactHeader(transcript: Transcript, options?: ExportOptions): string {
   const parts = [`Meeting: ${transcript.meeting.title}`];
   const date = isoDate(transcript.meeting.start);
   if (date) parts.push(date);
@@ -76,6 +95,8 @@ function compactHeader(transcript: Transcript): string {
   if (transcript.speakers.length > 0) {
     parts.push(`Speakers: ${transcript.speakers.map((speaker) => speaker.name).join(', ')}`);
   }
+  const people = options ? participantsOf(transcript, options) : [];
+  if (people.length > 0) return `${parts.join(' | ')}\nParticipants: ${people.join('; ')}`;
   return parts.join(' | ');
 }
 
@@ -87,7 +108,7 @@ function compactLines(transcript: Transcript): string[] {
 export function renderCompact(transcript: Transcript, options: ExportOptions): string {
   const lines = compactLines(transcript);
   lines.unshift(...noteSections(transcript, (title) => `${title}:`, (text) => `- ${text}`));
-  if (options.header) lines.unshift(compactHeader(transcript), '');
+  if (options.header) lines.unshift(compactHeader(transcript, options), '');
   return `${lines.join('\n')}\n`;
 }
 
@@ -156,6 +177,6 @@ export function chunkCompact(transcript: Transcript, options: ExportOptions): st
 export function renderChunks(transcript: Transcript, options: ExportOptions): string {
   const parts = chunkCompact(transcript, options);
   const notes = noteSections(transcript, (title) => `${title}:`, (text) => `- ${text}`).join('\n');
-  const head = `${options.header ? `${compactHeader(transcript)}\n\n` : ''}${notes ? `${notes}\n` : ''}`;
+  const head = `${options.header ? `${compactHeader(transcript, options)}\n\n` : ''}${notes ? `${notes}\n` : ''}`;
   return `${head}${parts.join('\n\n')}\n`;
 }

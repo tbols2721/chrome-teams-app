@@ -5,7 +5,7 @@ import { buildTranscript, type RawRow } from '../../src/core/model';
 import { parseVtt } from '../../src/core/parsers';
 import { crc32, zipStore } from '../../src/core/zip';
 
-const OPTIONS: ExportOptions = { timestamps: true, header: true, merge: false, chunkTokens: 6000, chunkOverlapTokens: 200 };
+const OPTIONS: ExportOptions = { timestamps: true, header: true, participants: true, merge: false, chunkTokens: 6000, chunkOverlapTokens: 200 };
 
 const ROWS: RawRow[] = [
   { key: 'a', index: 0, speaker: 'Avery Stone', timestamp: '0:01', text: 'Good morning, team.' },

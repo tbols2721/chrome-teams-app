@@ -30,6 +30,7 @@ import { ChatView, type AskContext, type Availability } from './chat';
 import { formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
 import { loadKey } from '../shared/keys';
 import { PROVIDERS } from '../core/models';
+import { listParticipants, participantLine } from '../core/participants';
 import {
   annotationsKey,
   entriesOf,
@@ -93,6 +94,11 @@ const status = el('div', { class: 'status', attrs: { role: 'status', 'aria-live'
 const formatSelect = el('select', { attrs: { 'aria-label': 'Export format' } });
 const timestampsCheck = el('input', { type: 'checkbox' });
 const headerCheck = el('input', { type: 'checkbox' });
+const participantsCheck = el('input', { type: 'checkbox' });
+const participantsList = el('ul', { class: 'participants' });
+const participantsHint = el('p', { class: 'quiet small' });
+const participantsTitle = el('summary', { text: 'Participants' });
+const participantsSection = el('details', { class: 'participants-section', hidden: true }, [participantsTitle, participantsHint, participantsList]);
 const mergeCheck = el('input', { type: 'checkbox' });
 const emailCheck = el('input', { type: 'checkbox' });
 const phoneCheck = el('input', { type: 'checkbox' });
@@ -178,6 +184,8 @@ function renderControls(): void {
   renderFormats();
   timestampsCheck.checked = settings.timestamps;
   headerCheck.checked = settings.header;
+  participantsCheck.checked = settings.participants;
+  participantsCheck.disabled = policy.participantsDisabled;
   mergeCheck.checked = settings.merge;
   emailCheck.checked = settings.redactEmail || policy.forceRedaction;
   phoneCheck.checked = settings.redactPhone || policy.forceRedaction;
@@ -216,6 +224,29 @@ function renderHeader(): void {
           : 'from a file',
   ].filter((part) => part);
   stats.textContent = parts.join(' · ');
+}
+
+/**
+ * Everyone on the call: the people that the page listed (People panel,
+ * attendance report) and the speakers. The original names, as in the
+ * conversation; the export applies the privacy settings.
+ */
+function renderParticipants(): void {
+  clear(participantsList);
+  if (!model || policy.participantsDisabled) {
+    participantsSection.hidden = true;
+    return;
+  }
+  const people = listParticipants(model.participants, model.speakers.map((speaker) => speaker.name));
+  participantsSection.hidden = people.length === 0;
+  participantsTitle.textContent = `Participants (${people.length})`;
+  participantsList.append(...people.map((item) => el('li', { text: participantLine(item) })));
+  const listed = (model.participants?.length ?? 0) > 0;
+  participantsHint.textContent = listed
+    ? 'From the People panel or the attendance report of Teams, and the speakers. The export lists them at the top.'
+    : model.capture.method === 'dom' || model.capture.method === 'network'
+      ? 'Only the speakers. To list everyone with their email addresses, open the Attendance tab of the recap, then capture again.'
+      : 'Only the speakers. To list everyone on the call, also the people who do not speak, open People in the Teams meeting once.';
 }
 
 function renderWarnings(extra: string[]): void {
@@ -658,6 +689,7 @@ function renderAll(): void {
   renderControls();
   renderSavedBanner();
   renderHeader();
+  renderParticipants();
   renderSpeakers();
   renderPreview();
 }
@@ -697,6 +729,7 @@ function updateLive(next: Transcript): void {
   lastLiveUpdate = Date.now();
   renderLiveMark();
   renderHeader();
+  renderParticipants();
   if (speakersChanged) renderSpeakers();
   schedulePreview();
 }
@@ -874,6 +907,7 @@ formatSelect.addEventListener('change', () => {
 });
 timestampsCheck.addEventListener('change', () => void persist({ timestamps: timestampsCheck.checked }));
 headerCheck.addEventListener('change', () => void persist({ header: headerCheck.checked }));
+participantsCheck.addEventListener('change', () => void persist({ participants: participantsCheck.checked }));
 mergeCheck.addEventListener('change', () => void persist({ merge: mergeCheck.checked }));
 emailCheck.addEventListener('change', () => void persist({ redactEmail: emailCheck.checked }));
 phoneCheck.addEventListener('change', () => void persist({ redactPhone: phoneCheck.checked }));
@@ -945,13 +979,14 @@ app?.append(
   status,
   savedBanner,
   warnings,
+  participantsSection,
   conversationSection,
   aiSection,
   librarySection,
   el('h2', { text: 'Format' }),
   el('div', { class: 'stack' }, [
     formatSelect,
-    el('div', { class: 'row' }, [check(timestampsCheck, 'Timestamps'), check(headerCheck, 'Header'), check(mergeCheck, 'Join lines of one speaker')]),
+    el('div', { class: 'row' }, [check(timestampsCheck, 'Timestamps'), check(headerCheck, 'Header'), check(participantsCheck, 'Participants'), check(mergeCheck, 'Join lines of one speaker')]),
   ]),
   el('h2', { text: 'Filter the export' }),
   el('div', { class: 'stack' }, [el('div', { class: 'row spread' }, [fromInput, toInput]), searchInput]),

@@ -235,11 +235,12 @@ export class Widget {
   }
 
   /** Shows the live caption recorder state. A count of 0 with no live captions hides it. */
-  setCaptions(count: number, paused: boolean, live: boolean): void {
+  setCaptions(count: number, paused: boolean, live: boolean, people = 0): void {
     this.captions.hidden = count === 0 && !live;
     this.captionsDot.className = paused || !live ? 'dot off' : 'dot';
     const state = paused ? 'Paused' : live ? 'Recording captions' : 'Captions saved';
-    this.captionsLabel.textContent = `${state}: ${count} ${count === 1 ? 'line' : 'lines'}`;
+    const who = people > 0 ? `, ${people} ${people === 1 ? 'person' : 'people'}` : '';
+    this.captionsLabel.textContent = `${state}: ${count} ${count === 1 ? 'line' : 'lines'}${who}`;
     this.captionsPause.textContent = paused ? 'Resume' : 'Pause';
   }
 

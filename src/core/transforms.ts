@@ -33,11 +33,25 @@ export function applyAliases(
   anonymize: boolean,
 ): Transcript {
   const result = clone(transcript);
+  const renamed = new Map<string, string>();
   result.speakers = result.speakers.map((speaker, index) => {
-    if (anonymize) return { ...speaker, name: `Speaker ${index + 1}` };
-    const alias = aliases[speaker.name]?.trim();
-    return alias ? { ...speaker, name: alias } : speaker;
+    const name = anonymize ? `Speaker ${index + 1}` : aliases[speaker.name]?.trim() || speaker.name;
+    renamed.set(speaker.name.toLowerCase(), name);
+    return { ...speaker, name };
   });
+  if (result.participants) {
+    let others = 0;
+    result.participants = result.participants.map((participant) => {
+      const spoken = renamed.get(participant.name.toLowerCase());
+      if (anonymize) {
+        // A hidden name hides the email address and the details too: they name the person.
+        others += spoken ? 0 : 1;
+        const { email: _email, details: _details, ...rest } = participant;
+        return { ...rest, name: spoken ?? `Participant ${others}` };
+      }
+      return { ...participant, name: spoken ?? (aliases[participant.name]?.trim() || participant.name) };
+    });
+  }
   return result;
 }
 
@@ -82,6 +96,22 @@ export function applyRedaction(transcript: Transcript, rules: RedactionRules): R
   for (const segment of result.segments) segment.text = redact(segment.text);
   result.notes = result.notes.map(redact);
   result.tasks = result.tasks.map(redact);
+  if (result.participants) {
+    result.participants = result.participants.map((participant) => {
+      const next = { ...participant, name: redact(participant.name) };
+      if (next.role) next.role = redact(next.role);
+      if (next.details) next.details = next.details.map(redact);
+      if (next.email) {
+        if (rules.email) {
+          delete next.email;
+          count += 1;
+        } else {
+          next.email = redact(next.email);
+        }
+      }
+      return next;
+    });
+  }
   return { transcript: result, count, invalid };
 }
 
