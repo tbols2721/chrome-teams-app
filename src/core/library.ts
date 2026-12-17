@@ -115,6 +115,30 @@ function hash(text: string): string {
  * sources the id comes from the title, the start, and the first line, so a
  * second capture of the same recap gets the same id (and the same bookmarks).
  */
+/** A recap that the content script saved automatically, to know when a new capture is the same recap. */
+export interface SavedRecap {
+  id: string;
+  /** The page address. */
+  href: string;
+  title: string;
+  /** The text of the first line. */
+  first: string;
+  lines: number;
+}
+
+/**
+ * The id of the saved recap that a new capture replaces, or undefined. The id
+ * of a transcript changes with its lines, so a longer capture of the same
+ * recap (the panel had loaded more lines) would be a second meeting. Only the
+ * same page, title, and first line, with at least as many lines, count as the
+ * same recap: a recurring meeting on another day has its own page or lines.
+ */
+export function recapToReplace(previous: SavedRecap | null, next: SavedRecap): string | undefined {
+  if (!previous || previous.id === next.id) return undefined;
+  const same = previous.href === next.href && previous.title === next.title && previous.first === next.first;
+  return same && next.lines >= previous.lines ? previous.id : undefined;
+}
+
 export function transcriptId(transcript: Transcript): string {
   if (transcript.capture.recordingId) return transcript.capture.recordingId;
   const { segments, speakers, meeting } = transcript;

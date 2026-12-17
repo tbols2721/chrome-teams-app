@@ -144,6 +144,26 @@ export async function deleteEntriesNow(ids: string[], remember: boolean): Promis
 }
 
 /**
+ * Worker only, inside serial(). A longer capture of the same recap replaces
+ * the earlier entry: its notes, chat, and project go to the new entry.
+ */
+export async function replaceEntryNow(oldId: string, newId: string): Promise<void> {
+  if (oldId === newId) return;
+  const index = await loadIndex();
+  const old = index.find((entry) => entry.id === oldId);
+  const next = index.find((entry) => entry.id === newId);
+  if (!old || !next) return;
+  const stored = await chrome.storage.local.get([annotationsKey(oldId), chatKey(oldId), annotationsKey(newId), chatKey(newId)]);
+  const moved: Record<string, unknown> = {};
+  for (const key of [annotationsKey, chatKey]) {
+    if (stored[key(oldId)] !== undefined && stored[key(newId)] === undefined) moved[key(newId)] = stored[key(oldId)];
+  }
+  if (Object.keys(moved).length > 0) await chrome.storage.local.set(moved);
+  if (old.projectId && !next.projectId) await moveEntriesNow([newId], old.projectId);
+  await deleteEntriesNow([oldId], false);
+}
+
+/**
  * Worker only, inside serial(). Deletes the meetings that are older than the
  * retention period, and old notes of transcripts that are not in the library.
  */

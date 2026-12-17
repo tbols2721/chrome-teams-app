@@ -239,14 +239,21 @@ try {
   assert.deepEqual(first.model.speakers.map((speaker) => speaker.name), ['Avery Stone', 'Blake Rivers', 'Casey Lin', 'Devon Marsh']);
   step('DOM capture reads 600 of 600 lines from a virtual list in a real browser');
 
+  // A complete recap capture is saved in Saved meetings. The same capture again is the same meeting.
+  const recapIndex = await poll(() => local('library:index'), (value) => value?.some((entry) => entry.method === 'dom' && entry.lines === 600), 'the recap is saved');
+  assert.equal(recapIndex.length, 1);
+  assert.equal(recapIndex[0].ended, true);
+  assert.equal((await capture(tabId)).ok, true);
+  await page.waitForTimeout(500);
+  assert.equal((await local('library:index')).length, 1, 'a second capture of the same recap is not a second meeting');
+  step('a complete recap capture is saved in Saved meetings once');
+
   // 2. The widget: Download shows the notice one time, then saves a file.
-  const box = { right: 1280 - 16, bottom: 720 - 16, width: 264 };
-  const click = (fx, fromBottom) => page.mouse.click(box.right - box.width + box.width * fx, box.bottom - fromBottom);
   await page.screenshot({ path: path.join(shots, '2-after-capture.png') });
-  await click(0.5, 44); // Download, the middle button
+  await widgetClick(page, 'Download');
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(shots, '3-notice.png') });
-  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 30_000 }), click(0.27, 44)]);
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 30_000 }), widgetClick(page, 'I understand')]);
   const saved = path.join(shots, download.suggestedFilename());
   await download.saveAs(saved);
   const markdown = readFileSync(saved, 'utf8');
@@ -346,6 +353,12 @@ try {
   assert.ok(documentXml.includes('Reviewer') && documentXml.includes('[REDACTED]') && !documentXml.includes('example.com'));
   execFileSync('python3', ['-c', 'import sys, xml.dom.minidom as m, zipfile as z; [m.parseString(z.ZipFile(sys.argv[1]).read(n)) for n in z.ZipFile(sys.argv[1]).namelist()]', docxPath]);
   step(`the side panel saves ${docx.suggestedFilename()}, a valid ZIP with well-formed XML`);
+
+  // The recap captures above are in Saved meetings. The meeting steps count from an empty library.
+  await worker.evaluate(async () => {
+    const keys = Object.keys(await chrome.storage.local.get(null)).filter((key) => key.startsWith('library:'));
+    await chrome.storage.local.remove(keys);
+  });
 
   // 7. Live captions in a meeting: lines grow, old lines leave the list, and the container is replaced.
   await patchSettings({ alertKeywords: ['line 7'] });

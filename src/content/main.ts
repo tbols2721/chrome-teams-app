@@ -33,7 +33,7 @@ import { findPanel, type FoundPanel } from './adapters';
 import { captureRows } from './capture';
 import { CaptionRecorder, isCaptionSnapshot, type CaptionSnapshot } from './captions';
 import { localIso } from '../core/time';
-import { keywordMatcher, transcriptId } from '../core/library';
+import { keywordMatcher, recapToReplace, transcriptId, type SavedRecap } from '../core/library';
 import { loadAnnotations } from '../shared/library';
 import { captionAreaPresent, inCall, turnOnCaptions } from './meeting';
 import { readMeetingMeta } from './meta';
@@ -90,6 +90,8 @@ let participants: Participant[] = [];
 let participantTimer: ReturnType<typeof setTimeout> | undefined;
 /** The screenshots of shared content since this recording started. */
 let shots: Screenshot[] = [];
+/** The last recap of this page that was saved automatically. */
+let savedRecap: SavedRecap | null = null;
 let shooting = false;
 /** The small image of the last screenshot, and of the last automatic check. */
 let lastShotSignature: Uint8Array | null = null;
@@ -731,17 +733,40 @@ async function capture(): Promise<Transcript> {
     model = withParticipants(model, mergeParticipants(model.participants ?? [], participants));
   }
   const lines = model.segments.length;
+  const saving = lines > 0 && autoSaveRecap(model);
   if (lines === 0) {
     widget?.setStatus('The capture found no transcript lines.', 'error');
   } else if (model.capture.method === 'captions') {
     widget?.setStatus(`Captured ${lines} caption lines.`, 'good');
   } else if (model.capture.complete) {
-    widget?.setStatus(`Captured ${lines} lines.`, 'good');
+    widget?.setStatus(saving ? `Captured ${lines} lines and saved.` : `Captured ${lines} lines.`, 'good');
   } else {
     widget?.setStatus(`Captured ${lines} lines. ${model.capture.warnings[0] ?? ''}`, 'error');
   }
   void send({ type: 'model-captured', model });
   return model;
+}
+
+/**
+ * Keeps a complete recap capture in Saved meetings, as a caption recording is
+ * kept. An incomplete capture is not saved: the user can capture again, or
+ * select Save to library. True when the save was sent.
+ */
+function autoSaveRecap(model: Transcript): boolean {
+  if (model.capture.method !== 'dom' && model.capture.method !== 'network') return false;
+  if (!model.capture.complete || !libraryOn(settings, policy)) return false;
+  const next: SavedRecap = {
+    id: transcriptId(model),
+    href: location.href,
+    title: model.meeting.title,
+    first: model.segments[0]?.text ?? '',
+    lines: model.segments.length,
+  };
+  const replaces = recapToReplace(savedRecap, next);
+  void send<{ ok: boolean }>({ type: 'library-save', model, ended: true, ...(replaces ? { replaces } : {}) }).then((response) => {
+    if (response?.ok) savedRecap = next;
+  });
+  return true;
 }
 
 async function confirmNotice(current: Widget): Promise<boolean> {

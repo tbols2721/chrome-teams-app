@@ -8,6 +8,7 @@ import {
   deleteProjectNow,
   moveEntriesNow,
   pruneLibraryNow,
+  replaceEntryNow,
   purgeLibraryNow,
   saveProjectNow,
   serial,
@@ -160,6 +161,7 @@ async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSend
         if (!libraryOn(settings, policy) || model.segments.length === 0) return { ok: false };
         const entry = await writeTranscriptNow(model, ended === true, settings.activeProjectId);
         if (!entry) return { ok: false, deleted: true };
+        if (typeof message.replaces === 'string') await replaceEntryNow(message.replaces, entry.id);
         await pruneLibraryNow(retentionDays(settings.libraryDays, policy.libraryMaxDays));
         return { ok: true, id: entry.id, projectId: entry.projectId ?? null };
       });

@@ -831,9 +831,14 @@ async function runCapture(force: boolean): Promise<void> {
   searchPageButton.hidden = true;
   viewingSaved = null;
   setModel(response.model);
+  const { capture } = response.model;
+  // The page saves a complete recap capture in Saved meetings (autoSaveRecap in the content script).
+  const saved = capture.complete && (capture.method === 'dom' || capture.method === 'network') && libraryOn(settings, policy);
   setStatus(
-    response.model.capture.complete ? `Captured ${response.model.segments.length} lines.` : 'The capture is not complete. See the warnings.',
-    response.model.capture.complete ? 'good' : 'error',
+    capture.complete
+      ? `Captured ${response.model.segments.length} lines.${saved ? ' Saved in Saved meetings.' : ''}`
+      : 'The capture is not complete, so it is not saved. See the warnings, then capture again or select Save to library.',
+    capture.complete ? 'good' : 'error',
   );
 }
 

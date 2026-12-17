@@ -81,7 +81,8 @@ export type WorkerRequest =
   | { type: 'screenshot-save'; id: string; image: string; takenAt: number }
   | { type: 'screenshot-delete'; ids: string[] }
   /** Saves a meeting to the library. "ended" is true when the meeting is over. */
-  | { type: 'library-save'; model: Transcript; ended?: boolean }
+  /** replaces: the id of an earlier capture of the same recap (see recapToReplace). */
+  | { type: 'library-save'; model: Transcript; ended?: boolean; replaces?: string }
   | { type: 'library-delete'; ids: string[] }
   | { type: 'library-move'; ids: string[]; projectId: string | null }
   | { type: 'project-save'; project: Project }

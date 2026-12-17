@@ -490,11 +490,12 @@ async function main(): Promise<void> {
 
     el('h2', { text: 'Saved meetings' }),
     toggle(
-      'Save caption recordings on this computer',
+      'Save meetings on this computer',
       'saveToLibrary',
       policy.libraryDisabled || policy.exportDisabled,
-      'Each recording is saved as the meeting goes, so closing the browser or the tab loses nothing. The side panel lists the ' +
-        'saved meetings. They stay in this browser profile and are never sent anywhere.',
+      'Caption recordings are saved as the meeting goes, so closing the browser or the tab loses nothing. Recap transcripts ' +
+        'are saved when a capture is complete. The side panel lists the saved meetings. They stay in this browser profile ' +
+        'and are never sent anywhere.',
     ),
     field(
       'Delete saved meetings after (days)',

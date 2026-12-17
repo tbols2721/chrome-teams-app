@@ -7,7 +7,7 @@ This guide is for a tenant admin who allows Recap Export on managed browsers.
 - It reads the transcript panel that the user has open in Microsoft Teams.
 - In a meeting, it records the live captions that the user has turned on, so the user can
   export them. Disable this with `captionCaptureDisabled`.
-- It keeps the caption recordings, with the user's bookmarks and notes, in `chrome.storage.local`
+- It keeps the caption recordings and the complete recap captures, with the user's bookmarks and notes, in `chrome.storage.local`
   of the browser profile ("Saved meetings"), so they outlive the browser session. The user sets
   the retention (30 days by default). Disable this with `libraryDisabled`, or cap the retention
   with `libraryMaxDays`.

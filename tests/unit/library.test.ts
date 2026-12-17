@@ -4,10 +4,12 @@ import {
   entryFor,
   expiredIds,
   keywordMatcher,
+  recapToReplace,
   retentionDays,
   sanitizeAnnotations,
   transcriptId,
   withAnnotations,
+  type SavedRecap,
 } from '../../src/core/library';
 import { buildTranscript } from '../../src/core/model';
 import { prepare } from '../../src/core/pipeline';
@@ -188,5 +190,23 @@ describe('review fixes', () => {
       ],
     });
     expect(prepared.transcript.notes).toEqual(['[1:10] Note: In range.', 'Note: No time.']);
+  });
+});
+
+describe('a new capture of the same recap', () => {
+  const saved: SavedRecap = { id: 'dom-a', href: 'https://teams.microsoft.com/recap/1', title: 'Design review', first: 'Good morning.', lines: 52 };
+
+  it('replaces the earlier capture when it is longer', () => {
+    expect(recapToReplace(saved, { ...saved, id: 'dom-b', lines: 292 })).toBe('dom-a');
+  });
+  it('keeps the earlier capture of another page, title, or first line', () => {
+    expect(recapToReplace(saved, { ...saved, id: 'dom-b', lines: 292, href: 'https://teams.microsoft.com/recap/2' })).toBeUndefined();
+    expect(recapToReplace(saved, { ...saved, id: 'dom-b', lines: 292, title: 'Weekly sync' })).toBeUndefined();
+    expect(recapToReplace(saved, { ...saved, id: 'dom-b', lines: 292, first: 'Hello.' })).toBeUndefined();
+  });
+  it('keeps a longer capture when a new one is shorter, and replaces nothing for the same id', () => {
+    expect(recapToReplace(saved, { ...saved, id: 'dom-b', lines: 40 })).toBeUndefined();
+    expect(recapToReplace(saved, { ...saved })).toBeUndefined();
+    expect(recapToReplace(null, saved)).toBeUndefined();
   });
 });

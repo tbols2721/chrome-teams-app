@@ -54,7 +54,7 @@ Version 0.5.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 180 tests pass. |
+| Unit and DOM tests | 183 tests pass. |
 | Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, the participant list, screenshots of a shared screen, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
@@ -142,7 +142,8 @@ profile (**Load unpacked** in each one, from the same `dist` folder).
 1. In Teams, open the meeting recap and select **Transcript**.
 2. A small control shows at the bottom right of the page. Select **Download**.
 3. The first time, a notice tells you that the file leaves Teams. Select **I understand**.
-4. The transcript downloads in Markdown (the default format).
+4. The transcript downloads in Markdown (the default format). It is also saved in
+   **Saved meetings** in the side panel.
 
 For other formats, filters, and speaker names, select **Preview** to open the side panel.
 
@@ -544,14 +545,14 @@ side panel to see the list, newest first, with the date, line count, duration, a
 
 ### What is saved automatically
 
-Not every transcript is saved by itself:
+Every meeting that you record or capture is saved by itself, except a file that you import:
 
 | Transcript | Saved automatically? |
 | --- | --- |
 | A live meeting recorded from the captions | **Yes.** Every 15 seconds while the captions run, and once more when the meeting ends or you select **New meeting**. The participant list and the screenshots are saved with it. If the tab or the browser closes, you lose at most the last 15 seconds. |
-| A recap transcript that you capture after the meeting | **No.** It stays until the tab closes. Select **Save to library** in the side panel to keep it. |
+| A recap transcript that you capture after the meeting | **Yes**, when the capture is complete: **Capture transcript** in the side panel, or **Copy** or **Download** on the page control or in the side panel. The status says **Saved in Saved meetings** (on the page control: **Captured 292 lines and saved.**). If you capture the same recap again and it has more lines (Teams had not loaded them all), the new capture replaces the earlier one and keeps its notes, chat, and project. An incomplete capture is not saved: capture again, or select **Save to library**. |
 | A file that you import | **No.** Select **Save to library** to keep it. |
-| A file that you download | It is in your Downloads folder. A download does not save the meeting in the library. |
+| A file that you download | The file goes to your Downloads folder. The download of a recap also saves it, as above. |
 
 A live meeting is recorded only when the live captions are on in Teams. When they are off, the
 page control warns you and offers **Turn on captions**. See
@@ -559,7 +560,7 @@ page control warns you and offers **Turn on captions**. See
 
 Automatic saving is on by default. It is off when:
 
-- you turn off **Options > Saved meetings > Save caption recordings on this computer**;
+- you turn off **Options > Saved meetings > Save meetings on this computer**;
 - you turn off **Options > Live captions > Record the live captions of a meeting**;
 - your admin turns off the library (`libraryDisabled`) or export (`exportDisabled`).
 
@@ -572,7 +573,7 @@ Automatic saving is on by default. It is off when:
 | Export a saved meeting | Open it, then use the Format, Filter, and **Download** sections as usual. |
 | Delete one meeting | **Delete**, then **Delete now** (a second click, so that a slip does no harm). Its notes and chat go too. |
 | Delete many | **Delete all saved meetings** (or **Delete the meetings shown** when a project filter is on), then select again. |
-| Keep a recap transcript or an imported file | After you capture or import it, select **Save to library** next to **Download**. |
+| Keep an imported file, or an incomplete recap capture | Select **Save to library** next to **Download**. (A complete recap capture is saved by itself.) |
 | Move a meeting to a project | The project menu of the meeting. See [Projects](#projects). |
 
 A meeting that is still being recorded shows "recording". If you delete it while the tab still
@@ -972,7 +973,7 @@ them, and those controls are off.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Save caption recordings on this computer | On | Saves each recording as the meeting goes. Off: recordings stay only until the browser closes. |
+| Save meetings on this computer | On | Saves each caption recording as the meeting goes, and each complete recap capture. Off: recordings and captures stay only until the tab or the browser closes. |
 | Delete saved meetings after (days) | 30 | 0 keeps them. Your organization can set a maximum. |
 | Download the transcript when a meeting ends | Off | Downloads the recording in the default format when you leave the call. |
 
@@ -1128,9 +1129,10 @@ Capture again, and do not scroll the transcript panel while the capture runs. Fo
 meeting, try [network capture](#network-capture-experimental).
 
 **Are all my meetings saved automatically?**
-Live meetings recorded from the captions are (every 15 seconds and at the end). A recap
-transcript that you capture after the meeting, or a file that you import, is not: select
-**Save to library**. See [What is saved automatically](#what-is-saved-automatically).
+Yes, with **Save meetings on this computer** on (the default). Live meetings recorded from the
+captions are saved every 15 seconds and at the end. Recap transcripts are saved when a capture
+is complete. A file that you import is not: select **Save to library**. See
+[What is saved automatically](#what-is-saved-automatically).
 
 **Live captions are on, but the line count stays at 0.**
 Check that the captions show on the screen. Teams may have changed its caption markup: copy the
