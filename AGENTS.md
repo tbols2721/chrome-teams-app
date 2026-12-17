@@ -1,0 +1,181 @@
+# AGENTS.md
+
+Instructions for AI coding agents (and people) who maintain this repository. Read this file
+before you change anything. The user guide is [README.md](README.md); the admin guide is
+[docs/ADMIN.md](docs/ADMIN.md).
+
+## The project
+
+Recap Export is a Chrome extension (Manifest V3, TypeScript) for Microsoft Teams in the browser.
+It exports recap transcripts, records live captions, keeps meetings in a local library sorted
+into projects, and (optional, the user's own key) asks the Claude API about a meeting.
+
+Its promises to users, which every change must keep:
+
+- **Local first.** No server. The only network destination is `https://api.anthropic.com`, and
+  only when the user turned on Ask Claude and asks a question.
+- **Privacy settings apply before anything leaves.** Exports and Ask Claude requests go through
+  `prepare()` (aliases, anonymization, redaction).
+- **The user's data stays in their Chrome profile.** Nothing syncs.
+
+## Layout
+
+```text
+src/
+  core/         pure logic: model, time, transforms, exporters, parsers, settings,
+                library (ids, projects, retention), ai (Claude request and answer).
+                No DOM, no chrome.* APIs. Most unit tests are here.
+  content/      content script (IIFE, isolated world, all frames): adapters/ (custom,
+                Stream selectors, heuristic), capture.ts (scroll capture), captions.ts
+                (live caption recorder), meeting.ts (call detection, turn on captions),
+                widget.ts (page control in a closed shadow root), main.ts (wiring)
+  injected/     MAIN-world network observer (optional network capture)
+  background/   service worker: the only writer of the library, alerts, shortcuts, badge
+  sidepanel/    panel.ts (wiring), conversation.ts (live view, line menu), chat.ts (Ask Claude)
+  options/      options page
+  popup/        toolbar popup
+  shared/       messages, store (settings, policy), library (storage), claude (API client),
+                dom (el() builder), actions (copy, download)
+  manifest.json, managed-schema.json, ui.css, icons/
+tests/
+  unit/         Vitest, node environment
+  dom/          Vitest, jsdom (`// @vitest-environment jsdom`)
+  e2e/run.mjs   Playwright with the built extension in Chrome for Testing
+  fixtures/     mock Teams pages. Synthetic content only.
+scripts/        build.sh, release.sh, make-icons.py
+.github/workflows/build.yml   CI and releases
+```
+
+## Commands
+
+```bash
+npm ci                    # install (Node 20 or later; CI uses 22)
+npm run typecheck         # tsc --noEmit
+npm test                  # unit and DOM tests (Vitest)
+npm run build             # esbuild into dist/
+CHROME=/path/to/chrome npm run e2e   # browser test; needs a build first
+scripts/release.sh --e2e  # everything, then release/recap-export-<version>.zip and .sha256
+```
+
+Get a Chrome for the browser test with `npx playwright-core install chromium`; its path is
+`node -p "require('playwright-core').chromium.executablePath()"`. On a machine with no display,
+run the browser test with `xvfb-run -a`.
+
+Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by hand.
+
+## Rules
+
+### Code
+
+- **`src/core` stays pure**: no DOM, no `chrome.*`. Put logic there and test it there.
+- **No `innerHTML`**, no `insertAdjacentHTML`, no `outerHTML` assignment. Build UI with `el()`
+  from `src/shared/dom.ts`. Page text and Claude answers must never become markup.
+- **The build output must be ASCII** (Chrome refuses some Unicode in content scripts). The
+  build fails otherwise. In source strings, non-ASCII characters are fine (esbuild escapes
+  them), but prefer `…` style escapes in new code. Packages are escaped by the
+  `ascii-packages` plugin in `build.mjs`.
+- **The service worker is the only writer of the library.** Writes go through `serial()` in
+  `src/shared/library.ts`, from a message handler in `src/background/worker.ts`. Pages read
+  storage directly and send messages to change it.
+- **Settings and policy are sanitized.** A new setting goes into `Settings`, `DEFAULT_SETTINGS`,
+  and `sanitizeSettings()` in `src/core/settings.ts`. A new policy key also goes into
+  `src/managed-schema.json` and the policy table of `docs/ADMIN.md`.
+- **Messages** are typed in `src/shared/messages.ts`. Add new types there.
+- **Storage keys** (chrome.storage.local unless noted): `settings`, `library:index`,
+  `library:t:<id>`, `library:projects`, `notes:<id>`, `chat:<id>`, `ai:key` (local, or session
+  when the user does not keep the key), `library:deleted` (session). Deleting a meeting must
+  delete its `notes:` and `chat:` keys too; retention and the `libraryDisabled` purge cover them.
+- **Content security policy**: `connect-src https://api.anthropic.com` for extension pages. Do
+  not add hosts. Do not call the Claude API from the content script or the service worker, and
+  never send the API key to a page.
+- Match the style around you: TypeScript strict, small functions, comments that say why.
+
+### Claude API (Ask Claude)
+
+- Use the official SDK `@anthropic-ai/sdk` in browser mode (`dangerouslyAllowBrowser: true`,
+  the key is the user's own and stays in their profile). SDK 1.x sends the key as
+  `Authorization: Bearer`.
+- Requests are built by pure functions in `src/core/ai.ts` (tested in `tests/unit/ai.test.ts`);
+  the client and the streaming are in `src/shared/claude.ts`.
+- The transcript goes as a `document` with one content block for each line and citations on;
+  `content_block_location` indexes map back to segment keys. Keep that mapping if you change the
+  document.
+- Model ids, prices, the web search tool version, and the fallback beta are in `src/core/ai.ts`.
+  API details change: **check the current Claude API documentation before you change a model
+  id, a tool version, a beta header, or a price**, and do not guess SDK names; read the
+  installed SDK's types.
+- The default is `claude-opus-5-5` at `low` effort. `fallbacks: "default"` is sent only for
+  models that support it (Opus and Sonnet, not Haiku).
+- Nothing is sent before the user asks, and the first question shows a notice.
+
+### Tests
+
+- Every change comes with tests: unit tests for `core/`, DOM tests for UI behavior, and a step
+  in `tests/e2e/run.mjs` for a flow across pages.
+- The browser test fails on any console error or content security policy violation.
+- It mocks Teams with `context.route('https://teams.microsoft.com/**')` and the Claude API with
+  `context.route('https://api.anthropic.com/**')` (a streamed answer from server-sent events).
+  The page control is in a closed shadow root; the test reads it through the DevTools protocol
+  (`widgetText`, `widgetClick`).
+- jsdom has no layout: stub `Element.prototype.scrollIntoView` in DOM tests that need it.
+- Time and date code must pass in other time zones: `TZ=Asia/Tokyo npm test`,
+  `TZ=Pacific/Kiritimati npm test`.
+- **Fixtures and tests use invented names and text only.** Never commit a real transcript, a
+  real person's name, an email address, or an API key. Use values like `sk-ant-test-e2e`.
+
+### Docs
+
+- A change that users see updates `README.md` (the guide, the options reference, and the
+  status table if a test status changed). An admin-facing change updates `docs/ADMIN.md`.
+- Write the docs in short, plain sentences, with the exact labels of the UI in bold.
+- Say what is tested and what is not. Do not claim that something works on a live Teams page
+  unless it was tested there.
+
+## CI and releases
+
+`.github/workflows/build.yml`:
+
+- **On each push to `main` and each pull request:** `npm ci`, install Chrome for Testing, then
+  `xvfb-run -a scripts/release.sh --e2e` (type check, tests, build, browser test, ZIP). The ZIP
+  is kept as the `recap-export` artifact for 30 days.
+- **On a tag `v*`:** the same, then the release job checks that the tag equals `v` + the
+  `package.json` version, and publishes the GitHub release with the ZIP and its `.sha256`.
+
+To release version X.Y.Z:
+
+1. Set `"version": "X.Y.Z"` in both `package.json` and `src/manifest.json` (`release.sh` fails
+   if they differ). Update the README status line. Commit and push to `main`.
+2. Wait for the build of that commit to pass.
+3. `git tag vX.Y.Z && git push origin vX.Y.Z` in this repository.
+4. Watch the run (`gh run watch`), then check the release page and its ZIP.
+
+Do not publish releases by hand, and do not commit `dist/` or `release/`.
+
+## Commits
+
+- Small, focused commits with a summary line in the imperative ("Add projects to Saved
+  meetings") and a body that says why.
+- Commits in this repository use the author's GitHub no-reply address, never a private email.
+- Run `npm run typecheck`, `npm test`, `npm run build`, and the browser test before you push to
+  `main`. CI runs them again.
+- Never commit secrets: no API keys, tokens, `.env` files, or real meeting content.
+
+## Checklist for a change
+
+1. Read the code you change and its tests.
+2. Make the change; keep `src/core` pure and the UI on `el()`.
+3. Add or update tests (unit, DOM, browser test).
+4. Update `README.md` / `docs/ADMIN.md` for anything users or admins see.
+5. Run the type check, the tests, the build, and the browser test.
+6. Commit and push; check that CI passes.
+
+## Not verified on live pages
+
+Keep these in mind when a user reports a problem; they are listed in the README status table:
+
+- the Stream adapter on a live recap transcript;
+- the call-control selectors (meeting start and end), **Turn on captions**, desktop alerts;
+- Ask Claude against the real Claude API (tested against a mock).
+
+When Teams changes its page: write a synthetic fixture of the new structure, add an adapter in
+`src/content/adapters/`, add it to the chain in `adapters/index.ts`, and test it.
