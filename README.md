@@ -1,299 +1,973 @@
 # Recap Export
 
-Recap Export is a Chrome extension (Manifest V3) that exports Microsoft Teams meeting
-transcripts. All processing is local. The extension has no server and sends no data, except
-when you turn on **Ask Claude**: then your questions go to the Claude API with your own key.
+Recap Export is a Chrome extension (Manifest V3) for Microsoft Teams in the browser. It:
 
-"Recap Export" is a working name. The product has no affiliation with Microsoft.
+- **exports meeting transcripts** from the Teams recap to text, Markdown, AI-ready text,
+  WebVTT, SRT, JSON, CSV, and Word;
+- **records the live captions** of a meeting, for meetings that have no recording or
+  transcription, and shows the conversation as people speak;
+- **keeps your meetings** on your computer, sorted into **projects** (for example, one for
+  each client), with bookmarks, action items, notes, and keyword alerts;
+- **answers questions about a meeting** with **Ask Claude** (optional, with your own Claude
+  API key): summaries, action items, "what did I miss", and a click on any line to explain,
+  cite, research, or fact-check it.
+
+All processing is local. The extension has no server and sends no data, except when you turn
+on **Ask Claude**: then your questions go to the Claude API with your own key.
+
+"Recap Export" is a working name. The project has no affiliation with Microsoft or Anthropic.
+
+## Contents
+
+- [Status](#status)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [A tour of the extension](#a-tour-of-the-extension)
+- [Export a meeting recap transcript](#export-a-meeting-recap-transcript)
+- [Record the live captions of a meeting](#record-the-live-captions-of-a-meeting)
+- [The Conversation view](#the-conversation-view)
+- [Bookmarks, action items, and notes](#bookmarks-action-items-and-notes)
+- [Saved meetings](#saved-meetings)
+- [Projects](#projects)
+- [Ask Claude](#ask-claude)
+- [Keyword alerts](#keyword-alerts)
+- [Export formats and export settings](#export-formats-and-export-settings)
+- [Import a transcript file](#import-a-transcript-file)
+- [Options reference](#options-reference)
+- [Diagnostics](#diagnostics)
+- [Use the JSON export in code](#use-the-json-export-in-code)
+- [Privacy and security](#privacy-and-security)
+- [For admins](#for-admins)
+- [Troubleshooting and FAQ](#troubleshooting-and-faq)
+- [Development](#development)
+- [Known limits](#known-limits)
+- [License](#license)
 
 ## Status
 
-Version 0.4.0. Read this before you use it.
+Version 0.4.0. Early software: read this before you rely on it.
 
-- **Tested:** 123 unit and DOM tests, and a browser test that loads the built extension in
-  Chrome for Testing 158 with a mock Teams page and a mock Claude API.
-- **Not tested against the real Claude API:** Ask Claude passes with a mock API that sends
-  the documented stream events. Test it with your key first: **Options > Ask Claude > Test
-  key**, then ask a question about a saved meeting.
-- **Tested on a live page:** the live caption recorder ran on a real Teams meeting on
-  teams.cloud.microsoft (December 2026). The caption selectors come from that page.
-- **Not tested on a live page (version 0.3.0):** the call-control selectors that detect a
-  meeting and its end, the **Turn on captions** button, and the desktop alerts. They pass in
-  the mock meeting only. If the call controls are not found, the extension treats 2 minutes
-  with no captions as the end of the meeting, and the captions-off warning does not show.
-- **Not tested:** a live meeting recap transcript. The selectors of the built-in Stream
-  adapter come from public reports and are not verified. The heuristic adapter and the
-  custom selectors are the fallback.
-- **Your first task:** do the check in [First test on a real Teams page](#first-test-on-a-real-teams-page).
-
-## Features
-
-| Area | Feature |
+| Part | State |
 | --- | --- |
-| Capture | Scrolls the transcript panel and reads each line one time. Three adapters in sequence: custom selectors, Stream selectors, timestamp heuristic. |
-| Capture | Completeness check: row count, missing list positions, timestamp sequence. A warning shows when lines are missing. |
-| Capture | Live captions: records the captions of a meeting while it runs, for meetings with no recording or transcription. |
-| Control | Live conversation view in the side panel: time, speaker, and text of each line as people speak, with search and a speaker filter. |
-| Control | Bookmarks, action items, and your own notes with the time. They go into the export as sections before the transcript. |
-| Library | **Saved meetings**: each caption recording is saved on this computer as the meeting goes, and listed in the side panel. Old meetings are deleted after a number of days that you choose. |
-| Meeting | At the end of a meeting, the recording is saved, and (optional) downloaded in the default format. |
-| Meeting | A warning when the live captions are off in a meeting, with a button that turns them on. |
-| Alerts | An alert when someone says your name or a keyword: on the page, in the side panel, and (optional) on the desktop. |
-| Projects | Put saved meetings in projects, for example one for each client, with a background text for Ask Claude. New meetings go to the active project. |
-| Ask Claude | Optional, off by default. Ask about a meeting with your own Claude API key: quick questions (summary, action items, decisions, what did I miss), and a click on a line for **What are they talking about?**, **Cite this**, **Research this**, **Verify this**, or your own question. Answers cite the lines they use; a click goes to the line. |
-| Capture | Optional network capture (experimental, off by default). Reads the transcript payload that the page loads. |
-| Formats | Plain text, Markdown, compact AI text, chunked AI text, WebVTT, SRT, JSON, CSV, Word (DOCX). |
-| Control | Time range, speaker selection, text search, speaker rename, anonymous speaker names. |
-| Privacy | Removal of email addresses, phone numbers, and custom patterns. An access notice before the first export. |
-| Import | Opens a `.vtt` or `.json` transcript file, so all formats and filters also work on a file that Teams gave you. |
-| Admin | Managed policy for enterprise browsers. See [docs/ADMIN.md](docs/ADMIN.md). |
-| Sites | teams.microsoft.com and teams.cloud.microsoft. GCC High, DoD, and SharePoint frames are optional. |
-| Support | A diagnostics report with no transcript text and no names. |
+| Unit and DOM tests | 123 tests pass. |
+| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and a mock Claude API, and goes through capture, export, live captions, saved meetings, projects, and Ask Claude. |
+| Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
+| Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
+| Recap transcript capture | Not tested on a live recap. The selectors of the built-in Stream adapter come from public reports. The heuristic adapter and your own custom selectors are the fallback. |
+| Ask Claude | Passes against a mock API that sends the documented stream events. Not yet tested against the real Claude API: use **Options > Ask Claude > Test key** first. |
 
-## Build and install
+Your first task after you install it: the check in
+[First test on a real Teams page](#first-test-on-a-real-teams-page).
 
-You need Node.js 20 or later.
+## Install
+
+The extension is not in the Chrome Web Store. You build it from the source and load it as an
+unpacked extension.
+
+### What you need
+
+- Google Chrome (or another Chromium browser such as Microsoft Edge) on Windows, macOS, or Linux.
+- Node.js 20 or later, and Git.
+- Microsoft Teams in the browser: teams.microsoft.com or teams.cloud.microsoft. The Teams
+  desktop app is not supported, because a browser extension cannot see inside it.
+
+### Build
 
 ```bash
-scripts/build.sh          # install, type check, test, build into dist/
+git clone https://github.com/tbols2721/chrome-teams-app.git
+cd chrome-teams-app
+scripts/build.sh          # installs the packages, type checks, runs the tests, builds dist/
 ```
 
-Then load the extension:
+`npm install && npm run build` also works, without the checks.
+
+### Load the extension
 
 1. Open `chrome://extensions`.
-2. Turn on **Developer mode**.
-3. Select **Load unpacked** and select the `dist` folder.
+2. Turn on **Developer mode** (top right).
+3. Select **Load unpacked** and select the `dist` folder of the project.
+4. Pin the extension: select the puzzle icon in the toolbar, then the pin next to
+   **Recap Export**.
 
-## First test on a real Teams page
+### Update
 
-1. Open Teams in Chrome. Open a meeting recap and select **Transcript**.
-2. Look at the toolbar icon. A badge with the text **ON** shows that an adapter found the panel.
-   A small control with **Copy**, **Download**, and **Preview** shows at the bottom right of the page.
+1. `git pull`, then `scripts/build.sh` (or `npm run build`).
+2. On `chrome://extensions`, select the reload arrow on the **Recap Export** card.
+3. Load the Teams tabs again, so that they get the new content script.
+
+Your settings and saved meetings stay when you reload. They do **not** stay if you remove the
+extension, or load it from a different folder: Chrome gives an unpacked extension from a new
+folder a new identity, with empty storage.
+
+### One Chrome profile for each client
+
+Each Chrome profile has its own copy of the extension, with its own settings, saved meetings,
+projects, and Claude API key. Nothing is shared between profiles. If you work for more than one
+client, the cleanest setup is one Chrome profile for each client: load the extension in each
+profile (**Load unpacked** in each one, from the same `dist` folder).
+
+## Quick start
+
+### Export the transcript of a meeting recap
+
+1. In Teams, open the meeting recap and select **Transcript**.
+2. A small control shows at the bottom right of the page. Select **Download**.
+3. The first time, a notice tells you that the file leaves Teams. Select **I understand**.
+4. The transcript downloads in Markdown (the default format).
+
+For other formats, filters, and speaker names, select **Preview** to open the side panel.
+
+### Record a meeting that has no transcription
+
+1. Join the meeting in Chrome.
+2. Turn on live captions in Teams: `Alt+Shift+C`, or **More > Language and speech > Show live
+   captions**. (If you forget, the extension warns you and can turn them on.)
+3. The page control shows **Recording captions: N lines**.
+4. Open the side panel (toolbar icon > **Open the side panel**) to read along, bookmark lines,
+   and add notes.
+5. When you leave the call, the meeting is saved in **Saved meetings**. Export it any time.
+
+### Ask Claude about a meeting
+
+1. Get an API key in the Claude Console (platform.claude.com > **API keys**).
+2. Open the options (toolbar icon > **Options**). In **Ask Claude**, turn on **Turn on Ask
+   Claude**, paste the key, and select **Save key**, then **Test key**.
+3. Open a meeting in the side panel. Select a quick question such as **Summarize**, type your
+   own question, or select the time of any line and choose **Verify this**.
+
+## A tour of the extension
+
+The extension has five places that you use.
+
+### 1. The page control (on the Teams page)
+
+A small box at the bottom right of Teams pages. It shows when a transcript or live captions are
+on the page.
+
+| Control | What it does |
+| --- | --- |
+| **Copy** | Copies the transcript in your default format. |
+| **Download** | Downloads the transcript in your default format. |
+| **Preview** | Opens the side panel. |
+| **Stop** | Shows while a capture runs. Stops it. |
+| **Copy now** | Shows when the browser refused a copy (for example, because the page lost focus). Select it to copy again. |
+| **Recording captions: N lines** | The live caption recorder is on, with the line count. **Paused: N lines** when you paused it. |
+| **Pause** / **Resume** | Stops and restarts the caption recorder. |
+| **Clear** | Deletes the recorded caption lines of this tab (and their saved copy). |
+| **Earlier meeting: N lines** with **Save** and **Delete** | The lines of an earlier meeting in the same tab. **Save** downloads them; **Delete** removes them. |
+| **Live captions are off, so nothing is recorded.** with **Turn on captions** and **Not now** | The captions-off warning. See [Record the live captions](#record-the-live-captions-of-a-meeting). |
+| Alert line | Shows who said one of your alert keywords. |
+| **×** | Hides the control until you load the page again. |
+
+Turn the control off in **Options > Page**. The keyboard shortcuts and the side panel still work.
+
+### 2. The toolbar popup
+
+Select the Recap Export icon in the toolbar. The popup tells you what it found on the active
+tab ("A transcript is available on this tab", or "Live captions recorded on this tab: N lines"),
+and has **Copy**, **Download**, **Open the side panel**, and **Options**.
+
+The icon shows a badge with **ON** when the extension found a transcript panel on the tab.
+
+### 3. The side panel
+
+The main workspace. Open it with **Preview** on the page control, or **Open the side panel** in
+the popup. It follows the active tab. From top to bottom:
+
+| Section | What it has |
+| --- | --- |
+| Header | The meeting title, and the line count, speakers, duration, and source ("from the page", "from live captions", "from a file"). |
+| **Capture transcript**, **Search this page**, **Import file** | Read the transcript of the tab, or open a file. |
+| Status and warnings | What just happened, and what is missing from a capture. |
+| **Conversation** | Every line with its time and speaker, live during a meeting. Search, filters, bookmarks, notes, and the line menu of Ask Claude. |
+| **Ask Claude** | Quick questions, the chat, and the sources. |
+| **Saved meetings** | The meetings on this computer, sorted by project. |
+| **Format** | The export format and its options. |
+| **Filter the export** | A time range and a text filter. |
+| **Speakers** | Include or leave out a speaker, rename speakers, see the talk time. |
+| **Privacy** | Remove email addresses and phone numbers, hide speaker names. |
+| **Preview** | The export as it will be saved. |
+| **Copy**, **Download**, **Save to library** | Export, or keep the transcript in Saved meetings. |
+| **Diagnostics** | A report for problems, and a link to the options. |
+
+### 4. The options page
+
+Toolbar icon > **Options**, or right-click the icon > **Options**. All settings, explained in the
+[Options reference](#options-reference). Settings save when you change them.
+
+### 5. Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `Alt+Shift+Y` | Copy the transcript of the active tab in the default format. |
+| `Alt+Shift+D` | Download the transcript of the active tab in the default format. |
+
+Change them in `chrome://extensions/shortcuts`. (`Alt+Shift+C` is not used: Teams uses it to turn
+live captions on and off.)
+
+## Export a meeting recap transcript
+
+Use this for a meeting that was transcribed. Teams shows the transcript in the meeting recap.
+
+### How the capture works
+
+Teams shows a long transcript in a "virtual" list: only the lines on the screen exist in the
+page. The extension scrolls the transcript panel from the top to the end and reads each line
+one time, then puts the list back. A progress bar shows the count. **Stop** stops it.
+
+It finds the lines with three adapters, in this order:
+
+1. **Custom selectors**, if you set them in the options.
+2. **Stream selectors**: the known structure of the Teams/Stream transcript panel.
+3. **Heuristic**: looks for repeated rows that have a timestamp, a name, and text.
+
+After the capture, a **completeness check** compares the number of lines with the count that
+the page reports, looks for gaps in the list positions, and checks that the times go forward.
+If lines are missing, a warning says so.
+
+### Steps
+
+1. Open the meeting recap in Teams, and select **Transcript**.
+2. Wait for the **ON** badge on the toolbar icon.
+3. Select **Copy** or **Download** on the page control, or select **Preview** and use the side
+   panel for more control.
+
+### First test on a real Teams page
+
+1. Open a meeting recap and select **Transcript**.
+2. Look at the toolbar icon. The **ON** badge shows that an adapter found the panel, and the page
+   control shows at the bottom right.
 3. Select **Preview**. The side panel opens and shows the transcript.
 4. Compare the line count with the transcript in Teams. Read the warnings, if there are any.
 
 If no badge shows:
 
 1. Select the toolbar icon, then **Open the side panel**, then **Capture transcript**.
-2. If the capture fails, select **Search this page**. This search does not require a
-   "transcript" marker in the page.
-3. If the search also fails, the transcript panel is possibly in a SharePoint frame.
-   Open the options, grant access to **SharePoint frames**, and load the Teams tab again.
-4. If it still fails, write custom selectors. Open DevTools, inspect one transcript line,
-   and find a CSS selector for the line, the speaker name, the timestamp, and the text.
-   Put them in **Options > Advanced: custom selectors**. You do not need a new build.
-5. Open **Diagnostics** in the side panel and select **Copy diagnostics**. The report tells
-   you which adapter ran and why the capture is not complete.
+2. If the capture fails, select **Search this page**. This search does not need a "transcript"
+   marker in the page.
+3. If the search also fails, the transcript panel is possibly in a SharePoint frame. Open the
+   options, grant access to **SharePoint frames** in **More sites**, and load the Teams tab again.
+4. If it still fails, write [custom selectors](#advanced-custom-selectors).
+5. Open **Diagnostics** in the side panel and select **Copy diagnostics**. The report tells you
+   which adapter ran and why the capture is not complete.
 
-## Live captions
+### Network capture (experimental)
 
-Use this when the meeting has no recording or transcription, but you can turn on live captions.
+**Options > Experimental: network capture** reads the transcript data that Teams downloads,
+instead of scrolling the list. It is faster and more exact for long meetings. It adds a small
+script to the page that reads only the body of responses whose address looks like a transcript
+request; it does not read access tokens. The request pattern is not verified on all Teams
+versions. When it finds no data, the extension scrolls the list as usual. Load the Teams tab
+again after you change this setting.
 
-1. Join the meeting in Chrome (not the Teams desktop app).
-2. Turn on live captions: **More > Language and speech > Show live captions**, or `Alt+Shift+C`
-   in Teams.
-3. The page control shows **Recording captions** and the line count. The extension keeps each
-   line, also after Teams removes it from the caption list.
-4. To read along, select **Preview** or the toolbar icon, then **Open the side panel**. The
-   **Conversation** section shows each line with its time and speaker as people speak, and
-   follows the newest line. Scroll up to read; **go to the newest** brings you back.
-5. During or after the meeting, select **Copy**, **Download**, or **Preview**. With **Saved
-   meetings** on (the default), the recording is also saved on this computer every 15 seconds,
-   so closing the tab or the browser loses nothing.
+## Record the live captions of a meeting
 
-If you forget step 2, the page control warns **Live captions are off, so nothing is recorded**
-about 5 seconds after you join. Select **Turn on captions**. It tries the Teams shortcut, then
-the Teams menu; if both fail, it tells you where the menu item is. **Not now** hides the
-warning until the next meeting. Turn the warning off in **Options > Live captions**.
+Use this when a meeting has no recording or transcription, but you can turn on live captions.
+The extension keeps each caption line, also after Teams removes it from the screen.
 
-When you leave the call, the extension saves the recording as a finished meeting. With
-**Options > Saved meetings > Download the transcript when a meeting ends**, it also downloads
-the file in your default format.
+### Steps
 
-### Bookmarks and notes
+1. Join the meeting in Chrome, not in the Teams desktop app.
+2. Turn on live captions: `Alt+Shift+C`, or **More > Language and speech > Show live captions**.
+3. The page control shows **Recording captions: N lines**.
+4. To read along, open the side panel. The **Conversation** section shows each line as people
+   speak.
+5. Export during or after the meeting with **Copy**, **Download**, or the side panel.
 
-In the **Conversation** section of the side panel, each line has two buttons (they show when
-the pointer is on the line):
+With **Saved meetings** on (the default), the recording is also saved on this computer every 15
+seconds. Closing the tab or the browser loses nothing.
 
-- **★ Bookmark** marks an important line.
-- **✓ Action item** marks a task.
+### The captions-off warning
 
-Type in **Add a note** and press Enter to add your own note. In a live meeting the note gets
-the current time and shows between the lines; in a finished meeting it goes at the end.
-**Only bookmarks, action items, and notes** hides the other lines. The export has the
-sections **Notes and bookmarks** and **Action items** before the transcript (in text,
-Markdown, the AI formats, and Word). The names in them follow your speaker renames, and the
-redaction rules apply to them.
+If you are in a call and the captions are off, the page control shows **Live captions are off,
+so nothing is recorded.** after about 5 seconds.
+
+- **Turn on captions** turns them on for you. It tries the Teams shortcut, then the Teams menu.
+  If both fail, it tells you where the menu item is.
+- **Not now** hides the warning until the next meeting.
+
+Turn the warning off in **Options > Live captions**.
+
+### Pause, resume, and clear
+
+- **Pause** stops the recording. Lines from the pause are never recorded, also after you resume.
+  Use it for a part of the meeting that you must not keep.
+- **Resume** starts it again.
+- **Clear** deletes all recorded lines of this tab, and their saved copy. The lines on the screen
+  at that moment are not recorded again.
+
+### When the meeting ends
+
+When you leave the call, the extension:
+
+1. marks the recording as finished and saves it in **Saved meetings** (with the project that is
+   active);
+2. downloads it in your default format, if you turned on **Options > Saved meetings > Download
+   the transcript when a meeting ends**;
+3. says so in the page control.
+
+If you join another meeting in the same tab, its captions start a new recording. Two meetings
+never go into one file. If captions come back after more than 10 minutes with none, the
+extension also treats it as a new meeting: the earlier lines show as **Earlier meeting: N
+lines**, with **Save** and **Delete**.
+
+### What the recording has, and what it does not
+
+- Only what the captions show while the tab is open. Lines from before you turned on the
+  captions, or from while the tab was closed, are not in it.
+- The captions have no timestamps. The time of each line is when it first appeared on the screen.
+  Lines that were already on the screen when the recording started have no time; they show as
+  "before 3:05 PM".
+- The text is what Teams recognized. With translated captions, it is the language that you see.
+
+Tell the other participants that you keep the captions. Your organization's rules and the law
+where you are can require their consent.
+
+## The Conversation view
+
+The **Conversation** section of the side panel shows the open meeting as a conversation: time,
+speaker, and text of each line. Each speaker has a color.
+
+- **Live:** during a meeting, new lines show about once a second, and **● Live** shows next to
+  the heading. The view follows the newest line. Scroll up to read; the view stays where you
+  are, and **New lines: go to the newest** brings you back.
+- **Search the conversation:** shows only the lines that contain the text, with the matches
+  marked. The count shows "N of M lines".
+- **All speakers:** select a speaker to see only their lines.
+- **Clock time** / **Time from start:** show each line at the time of day (3:05:12 PM) or from the
+  start of the meeting (12:05).
+- **Only bookmarks, action items, and notes:** hides the other lines.
+- Lines with an alert keyword have a mark. See [Keyword alerts](#keyword-alerts).
+- With Ask Claude on, select the time or the text of a line to open the
+  [line menu](#ask-about-one-line).
+
+The search and filters here change only the view. To filter the export, use **Filter the
+export** and **Speakers** further down.
+
+## Bookmarks, action items, and notes
+
+Each line in the **Conversation** has two buttons at the right (they show when the pointer is on
+the line):
+
+- **★ (Bookmark)** marks an important line.
+- **✓ (Action item)** marks a task.
+
+Select a button again to remove the mark.
+
+To add your own note, type in **Add a note** under the conversation and press Enter (or select
+**Add note**). In a live meeting the note gets the current time and shows between the lines. In
+a finished meeting it has no time and goes at the end. **×** on a note deletes it.
+
+Your marks and notes:
+
+- are saved with the meeting, and show again when you open it from **Saved meetings**;
+- go into the export as the sections **Notes and bookmarks** and **Action items**, before the
+  transcript (in plain text, Markdown, the AI formats, and Word). For example:
+
+  ```text
+  Notes and bookmarks
+  - [1:10] Note: Ask about Q3.
+
+  Action items
+  - [2:05] Ana Ruiz: Sam will send the budget by Friday.
+  ```
+
+- follow your speaker renames and the redaction rules;
+- go to Claude with your questions, so Claude knows what you marked.
+
+## Saved meetings
+
+**Saved meetings** is a library on this computer. Caption recordings save to it automatically
+(every 15 seconds and at the end of the meeting). Open the **Saved meetings** section in the
+side panel to see the list, newest first, with the date, line count, duration, and project.
+
+| Action | How |
+| --- | --- |
+| Open a meeting | **Open**. The side panel shows it with its bookmarks, notes, and chat. "A saved meeting." shows at the top. |
+| Go back to the live tab | **Back to this tab**. |
+| Export a saved meeting | Open it, then use the Format, Filter, and **Download** sections as usual. |
+| Delete one meeting | **Delete**, then **Delete now** (a second click, so that a slip does no harm). Its notes and chat go too. |
+| Delete many | **Delete all saved meetings** (or **Delete the meetings shown** when a project filter is on), then select again. |
+| Keep a recap transcript or an imported file | After you capture or import it, select **Save to library** next to **Download**. |
+| Move a meeting to a project | The project menu of the meeting. See [Projects](#projects). |
+
+A meeting that is still being recorded shows "recording". If you delete it while the tab still
+records, the extension does not save it again in this browser session.
+
+**Retention:** **Options > Saved meetings > Delete saved meetings after (days)** (30 by
+default). 0 keeps the meetings until you delete them. The extension deletes old meetings when
+the browser starts and when it saves.
+
+Saved meetings stay in this browser profile only. They are not encrypted beyond what your
+operating system gives the profile, and they do not sync. If other people use this profile,
+turn saving off.
+
+## Projects
+
+Projects sort your saved meetings, for example one project for each client or each workstream.
+
+### Create a project
+
+1. Open **Options > Projects**.
+2. Type a name in **Project or client name** and select **Add project** (or press Enter).
+   The first project you add becomes the active project.
+3. Optional: write a **background** for the project. Ask Claude gets it with every question
+   about a meeting of the project. Good things to put there:
+   - who the client is and what the engagement is about;
+   - the people and their roles ("Casey Moss is their buyer; Dana Wu is their CTO");
+   - terms, product names, and abbreviations ("KPI means key performance indicator");
+   - how you want answers ("always list owners and dates").
+
+Rename a project by changing its name field. **Delete project** (select it twice) deletes the
+project; its meetings stay, with no project.
+
+### Put meetings in projects
+
+- **New meetings go to** (in the options, and at the top of **Saved meetings** in the side panel)
+  sets the active project. Each new recording, and each transcript you save to the library,
+  goes there. Change it before a meeting with another client.
+- Each saved meeting has a project menu in **Saved meetings**. Select another project to move
+  the meeting, or **No project**.
+- A meeting that is already saved keeps its project, also if you change the active project
+  during the meeting.
+
+### Show one project
+
+**Show** at the top of **Saved meetings** filters the list: **All meetings**, **No project**, or
+one project. (These menus show only after you create a project.)
+
+### Projects and Chrome profiles
+
+Projects, like everything else, belong to the Chrome profile. Use projects to sort the
+meetings of one profile, and separate profiles to keep clients fully apart (separate storage,
+separate API keys, separate settings).
+
+## Ask Claude
+
+Ask Claude lets you ask questions about a meeting, live or saved, in the side panel. It uses the
+Claude API of Anthropic with **your own API key**, and Anthropic bills the use to that key. It is
+**off** until you turn it on, and nothing is sent until you ask a question.
+
+### Set it up
+
+1. **Get a key.** Sign in to the Claude Console at platform.claude.com, open **API keys**, and
+   create a key. Your Console organization needs credits (**Billing**).
+2. **Turn it on.** Open **Options > Ask Claude** and turn on **Turn on Ask Claude**.
+3. **Save the key.** Paste the key in the key box and select **Save key**. Chrome asks to let
+   the extension connect to api.anthropic.com directly. Allow it: Ask Claude works without it,
+   but the connection is more reliable with it.
+4. **Test it.** Select **Test key**. A free request checks the key; "The key works with Claude
+   Opus 5.5" means that you are ready.
+5. **Choose where the key stays.** **Keep the key after the browser closes** is on by default.
+   Turn it off to keep the key only until the browser closes; then you paste it again in each
+   browser session.
+
+**Remove key** deletes the key from the extension. **Turn off direct access** removes the
+api.anthropic.com permission.
+
+### Choose a model and an effort
+
+| Model | Use it for | Price for one million tokens (input / output) |
+| --- | --- | --- |
+| **Claude Opus 5.5** (default) | The best answers. | $4 / $20 |
+| **Claude Sonnet 5.5** | Faster, lower cost. | $2 / $10 |
+| **Claude Haiku 5.5** | The fastest and lowest cost. | $0.10 / $0.50 (5 times more for a prompt over 100,000 tokens) |
+
+**Effort** sets how much Claude thinks before it answers:
+
+- **Low** (default): fast answers, good for use during a meeting.
+- **Medium**: more careful.
+- **High**: the most careful; slower and costs more.
+
+**Let Claude search the web for "research", "verify", and "cite"** (on by default) lets Claude
+look things up. Anthropic bills each web search to your key, on top of the tokens. The search
+terms come from the meeting, so turn this off for confidential meetings.
+
+### Ask a question
+
+Open a meeting in the side panel: the live meeting of the tab, a saved meeting, or an imported
+file. The **Ask Claude** section is under the conversation.
+
+- Type in **Ask about this meeting** and press Enter (Shift+Enter for a new line), or select
+  **Ask**.
+- The first time, a notice tells you what goes to Anthropic. **Send** accepts it (one time);
+  **Cancel** sends nothing.
+- The answer streams into the chat. **Stop** stops it.
+
+### Quick questions
+
+The buttons above the chat ask the common questions in one click:
+
+| Button | What Claude does |
+| --- | --- |
+| **Summarize** | Sums up the meeting so far: the main topics, what was decided, and what is still open. |
+| **Action items** | Lists who agreed to do what, and by when, with the line of each item. |
+| **Decisions** | Lists the decisions and where they were made. |
+| **Open questions** | Lists the questions that nobody answered, and the topics that stay open. |
+| **What did I miss? (10 min)** | Sums up the last 10 minutes: who said what, and anything that seems to need your answer. Use it when you come back to a meeting. |
+| **Draft a follow-up email** | Writes a short email to the participants: thanks, decisions, action items with owners, next steps. Ready to paste. |
+
+### Ask about one line
+
+Select the **time** or the **text** of any line in the Conversation. A menu opens under the line:
+
+| Menu item | What Claude does |
+| --- | --- |
+| **What are they talking about?** | Explains that point of the meeting from the lines around it, with background for names, terms, and references. |
+| **Cite this** | Finds sources for the statement, with links, and says what each source supports or contradicts. |
+| **Research this** | Writes a short brief on the topic: what it is, why it matters here, and the key facts, with sources. |
+| **Verify this** | Fact-checks the statement. Starts with **Accurate**, **Inaccurate**, **Partly accurate**, or **Unclear**, then says why, with sources. |
+| **Ask about this line** box | Your own question about that line, for example "Is this number the same as last quarter?". Press Enter or **Ask**. |
+| **Copy quote** | Copies the line as a quotation, for example `"Revenue grew 40 percent." - Ana Ruiz, 3:02:05 PM (Client review, 2026-12-16)`. This one sends nothing anywhere. |
+| **Close** | Closes the menu (or press Escape). |
+
+To ask about only part of a line, select those words with the mouse first, then select the
+text. The menu shows the part you selected.
+
+**Cite**, **Research**, and **Verify** use web search when it is on. Without web search, Claude
+answers from what it knows and says that it could not check sources.
+
+### Read the answer
+
+- **Line sources:** a small button after a statement (with the time and the speaker) shows the
+  line that Claude used. Select it to jump to that line in the Conversation; the line flashes.
+  If a filter hides the line, the filter clears.
+- **Web sources:** a small link with the site name. It opens the page in a new tab.
+- **Copy** copies the text of the answer.
+- Under each answer: the number of web searches and an estimate of the cost. Under the chat:
+  the estimated total of the chat. (The estimate does not include the web search fees.)
+- If Claude declined to answer, or the answer reached its length limit, a note says so.
+
+Follow-up questions know the chat so far: "And who owns the second one?" works.
+
+### Chats are kept with the meeting
+
+Each meeting has its own chat. When you open the meeting again, its chat is there. **New chat**
+deletes the chat of this meeting. Deleting the meeting deletes its chat. With **Saved meetings**
+turned off, chats are not saved: they stay only while the side panel is open.
+
+### What goes to Anthropic
+
+With each question, the side panel sends:
+
+- the lines of the meeting so far, **after your privacy settings**: hidden speaker names, removed
+  email addresses and phone numbers, your custom redaction patterns, and your speaker renames;
+- your bookmarks, action items, and notes;
+- the background of the meeting's project;
+- the earlier questions and answers of this chat (the first exchange and the newest turns);
+- your question.
+
+The privacy settings are the ones in the **Privacy** section of the side panel and in the
+options. Turn them on **before** you ask if a meeting has names or numbers that must not leave
+your computer.
+
+Anthropic handles the data under the terms of your Claude Console account. Make sure the people
+in the meeting and your organization permit it. **Options > Ask Claude > Show the Ask Claude
+notice again** shows the notice before the next question.
+
+### What it costs
+
+Each question sends the whole meeting so far. One hour of talk is about 15,000 to 20,000
+tokens. With Claude Opus 5.5, a question about a one-hour meeting is about $0.08 to $0.10, plus
+the answer. Questions that come close together (within about 5 minutes) with no new lines reuse
+a cache and cost much less. Haiku 5.5 costs about 40 times less than Opus.
+
+### Messages and what to do
+
+| Message | What to do |
+| --- | --- |
+| "Ask Claude is off..." | Turn it on in **Options > Ask Claude** (**Open Options**). |
+| "Add your Claude API key in Options > Ask Claude." | Save a key. |
+| "The Claude API refused the key." | The key is wrong or was deleted. Make a new key in the Console. |
+| "...has no credits left." | Add credits under **Billing** in the Claude Console. |
+| "The Claude API rate limit was reached." | Wait a minute and ask again. |
+| "The model was not found for this key." | Select another model in the options. |
+| "The extension could not reach api.anthropic.com." | Check the network; allow direct access in the options; a company proxy can block the API. |
+| "Your organization turned off Ask Claude." | An admin set the `aiDisabled` policy. |
+
+If a question that you typed fails, it goes back into the box so you can send it again.
+
+## Keyword alerts
+
+Get an alert when someone says your name, your team's name, or another word.
+
+1. Open **Options > Alerts**.
+2. In **Alert me when someone says**, write one word or phrase on each line, for example your
+   first name, your full name, and your project's name.
+3. Optional: select **Turn on desktop alerts**. Chrome asks for the notifications permission.
+
+When a new caption line has a keyword (whole words; letter case does not matter):
+
+- the page control says who said it;
+- the line is marked in the Conversation;
+- with desktop alerts on, a notification shows. Select it to bring the meeting tab to the front.
+
+A desktop alert for the same keyword shows at most one time in 20 seconds in one tab. Lines that were already on the
+screen when the recording started do not alert.
+
+## Export formats and export settings
+
+### Formats
+
+Select the format in the **Format** section of the side panel. The page control, the popup, and
+the keyboard shortcuts use the **Default format** of the options (Markdown at first).
+
+| Format | File | Use it for |
+| --- | --- | --- |
+| **Plain text** | `.txt` | Reading, email, any editor. A header, your notes, then `[1:05] Sam Lee: text` lines. |
+| **Markdown** (default) | `.md` | Notes apps (Obsidian, Notion, GitHub). Headings for notes, action items, and the transcript; bold speaker names. |
+| **Compact AI text** | `.txt` | Pasting into an AI chat with the fewest tokens: one line of meeting details, then `Speaker: text` lines with no times. |
+| **Chunked AI text** | `.txt` | Long meetings for an AI tool with a size limit: the compact text in parts of about **Chunk size** tokens, each starting with `=== Part 1 of 3 \| title ===`, with an overlap between parts. |
+| **WebVTT** | `.vtt` | Video players and editors; speaker tags (`<v Sam Lee>`). |
+| **SRT** | `.srt` | Subtitle tools and video editors. |
+| **JSON** | `.json` | Code and notebooks: the full model with speakers, times in milliseconds, and your notes. See [Use the JSON export in code](#use-the-json-export-in-code). |
+| **CSV** | `.csv` | Spreadsheets: index, start, end, start_ms, end_ms, speaker, text. UTF-8 with a byte order mark, so Excel reads names with accents. |
+| **Word (DOCX)** | `.docx` | Sharing a document: the same sections as the Markdown export. |
+
+An example in plain text:
+
+```text
+Weekly sync
+Date: 2026-12-16
+Duration: 2 min
+Speakers: Ana Ruiz, Sam Lee
+Lines: 3
+
+Notes and bookmarks
+- [1:10] Note: Ask about Q3.
+
+Action items
+- [2:05] Ana Ruiz: Sam will send the budget by Friday.
+
+Transcript
+[0:00] Ana Ruiz: Welcome, everyone.
+[1:05] Sam Lee: Thanks. Mail me at [REDACTED].
+[2:05] Ana Ruiz: Sam will send the budget by Friday.
+```
+
+The page shows only start times. For WebVTT, SRT, CSV, and JSON, the extension estimates the end
+of each line from the next line and the length of the text.
+
+### Format options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| **Timestamps** | On | The time of each line in the text formats. |
+| **Header** | On | The title, date, duration, speakers, and line count at the top. |
+| **Join lines of one speaker** | On | Lines that follow each other from the same speaker become one paragraph. |
+
+### Filter the export
+
+- **From** and **To** (for example `5:00` and `1:02:30`): export only that part of the meeting.
+  Times are from the start of the meeting. Notes with a time outside the range are left out.
+- **Show only lines that contain...**: export only the lines with that text.
+
+### Speakers
+
+The **Speakers** table lists each speaker with their line count and talk time.
+
+- The checkbox includes or leaves out the speaker's lines.
+- **Rename** gives a speaker a new name, for example "Speaker 3" to "Dana Wu", or a full name to
+  a role. The new name is used everywhere: the conversation, the export, and Ask Claude. Renames
+  are saved and apply to later meetings with that name too.
+
+### Privacy
+
+| Option | Effect |
+| --- | --- |
+| **Remove email addresses** | Each email address becomes `[REDACTED]`. |
+| **Remove phone numbers** | Each phone number becomes `[REDACTED]`. |
+| **Hide speaker names** | Speakers become Speaker 1, Speaker 2, and so on. |
+| **Custom redaction patterns** (options) | Regular expressions, one on each line. Each match becomes `[REDACTED]`; letter case does not matter. For example `Project\s+Falcon` or `\b\d{3}-\d{2}-\d{4}\b`. |
+
+The privacy settings apply to the export **and** to what goes to Claude. The Conversation view
+shows the original text.
+
+### Preview, copy, and download
+
+The **Preview** shows the export as it will be saved, with all settings and filters, and the
+count of lines and of redactions. An invalid custom pattern shows a warning and is not used. (Very long previews stop after 150,000 characters; the export
+has all of the text.) **Copy** copies it; **Download** saves it to your Downloads folder.
+
+The file name comes from **Options > Export > File name template** (default `{title}_{date}`),
+with the tokens `{title}`, `{date}`, `{time}`, and `{format}`. For example
+`Weekly_sync_2026-12-16.md`.
+
+The first export shows a notice: the file leaves Teams, and your organization's rules for
+Teams do not protect it. **I understand** accepts it one time.
+**Options > Privacy > Show the export notice again** shows it again.
+
+## Import a transcript file
+
+**Import file** in the side panel opens a transcript file that you already have:
+
+- a WebVTT file (`.vtt`), for example the transcript that Teams lets you download;
+- a JSON file: a Recap Export JSON export, or the transcript JSON of Teams/Stream.
+
+All formats, filters, speaker renames, bookmarks, notes, and Ask Claude work on the imported
+file. **Save to library** keeps it in Saved meetings.
+
+## Options reference
+
+Open the options with toolbar icon > **Options**. Everything saves when you change it, and
+"Saved." shows at the top. If your organization manages some settings, a box at the top lists
+them, and those controls are off.
+
+### Export
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Default format | Markdown | The format of the page control, the popup, the shortcuts, and the download at the end of a meeting. |
+| File name template | `{title}_{date}` | The name of each file. Tokens: `{title}`, `{date}`, `{time}`, `{format}`. |
+| Include timestamps | On | See [Format options](#format-options). |
+| Include the header | On | See [Format options](#format-options). |
+| Join consecutive lines of one speaker | On | See [Format options](#format-options). |
+| Chunk size (tokens) | 6000 | The size of each part of **Chunked AI text**. One token is about 4 characters. |
+| Chunk overlap (tokens) | 200 | How much of the end of a part repeats at the start of the next, so no idea is cut in two. |
+
+### Privacy
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Remove email addresses | Off | See [Privacy](#privacy). |
+| Remove phone numbers | Off | |
+| Hide speaker names | Off | |
+| Custom redaction patterns | Empty | Regular expressions, one on each line. |
+| Show the export notice again | (button) | The notice shows before the next export. |
+
+### Page
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Show the Copy and Download control on the Teams page | On | Off hides the page control. The side panel, popup, and shortcuts still work. |
+
+### Live captions
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Record the live captions of a meeting | On | Keeps each caption line while captions are on. |
+| Warn me in a meeting when the live captions are off | On | The captions-off warning with **Turn on captions**. |
 
 ### Saved meetings
 
-The **Saved meetings** section of the side panel lists the meetings on this computer, newest
-first. Each meeting is its own entry: when you leave a call and join the next one in the same
-tab, the new captions start a new recording. **Open** shows a meeting with its bookmarks and notes; **Back to this tab** returns to
-the live tab. **Delete** asks for a second click. Set the retention in **Options > Saved
-meetings** (30 days by default; 0 keeps the meetings). A recap transcript or an imported file
-can be saved with **Save to library**. If you delete a meeting that the tab is still
-recording, the extension does not save it again in this browser session.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Save caption recordings on this computer | On | Saves each recording as the meeting goes. Off: recordings stay only until the browser closes. |
+| Delete saved meetings after (days) | 30 | 0 keeps them. Your organization can set a maximum. |
+| Download the transcript when a meeting ends | Off | Downloads the recording in the default format when you leave the call. |
 
 ### Projects
 
-Add projects in **Options > Projects**, for example one for each client. A project has a name
-and an optional background text: who the client is, the people and their roles, terms and
-abbreviations. Ask Claude gets the background with each question about a meeting of the
-project.
-
-New meetings go to the project in **New meetings go to** (in the options and at the top of
-**Saved meetings**). Move a saved meeting to another project with its project menu, and show
-the meetings of one project with **Show**. Deleting a project keeps its meetings, with no
-project.
-
-Each Chrome profile has its own projects, saved meetings, settings, and API key. To keep
-clients apart, use one Chrome profile for each client.
+| Setting | What it does |
+| --- | --- |
+| New meetings go to | The active project. |
+| Each project: name, background, **Delete project** | See [Projects](#projects). |
+| **Add project** | Creates a project. |
 
 ### Ask Claude
 
-Ask Claude is off until you turn it on in **Options > Ask Claude**. It uses your own Claude
-API key from the Claude Console (platform.claude.com > API keys), and Anthropic bills the use
-to that key.
-
-1. Paste the key in **Options > Ask Claude** and select **Save key**. Chrome asks for direct
-   access to api.anthropic.com. Ask Claude works without it, but the connection is more
-   reliable with it. **Test key** checks the key with a free request.
-2. In the side panel, open a meeting (live, saved, or imported). The **Ask Claude** section
-   has quick questions and a box for your own question.
-3. In the conversation, select the time or the text of a line. A menu opens under the line:
-   **What are they talking about?**, **Cite this**, **Research this**, **Verify this**, a box
-   for your own question about the line, and **Copy quote** (no network). Select part of a
-   line first to ask about only that part.
-4. The first question shows a notice about what goes to Anthropic. **Send** accepts it.
-
-The answer streams into the chat. A small button after a statement is its source: a line of
-the meeting (select it to go to the line) or a web page (opens in a new tab). **Research**,
-**Verify**, and **Cite** use web search when it is on in the options. Each answer shows an
-estimate of its cost. Each meeting keeps its own chat on this computer; **New chat** deletes
-it, and deleting the meeting deletes it too.
-
-What goes to Anthropic with each question: the lines of the meeting so far, after your
-privacy settings (hidden names, removed email addresses and phone numbers, your redaction
-patterns, your speaker names); your bookmarks, action items, and notes; the project
-background; the earlier questions and answers of the chat; and the question. The default
-model is Claude Opus 5.5 at low effort, which answers fast enough to use in a meeting. Select
-another model or effort in the options.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Turn on Ask Claude | Off | Shows Ask Claude in the side panel and the line menu. |
+| API key: **Save key**, **Test key**, **Remove key** | No key | The key stays in this profile. The Teams page never gets it. |
+| Keep the key after the browser closes | On | Off: the key is kept only until the browser closes. |
+| Model | Claude Opus 5.5 | See [Choose a model](#choose-a-model-and-an-effort). |
+| Effort | Low | |
+| Let Claude search the web | On | For **Research**, **Verify**, and **Cite**. |
+| Direct access / **Turn off direct access** | Asked when you save a key | The api.anthropic.com permission. |
+| Show the Ask Claude notice again | (button) | |
 
 ### Alerts
 
-Add words or names in **Options > Alerts**, one on each line, for example your name. When a
-new caption line has one (whole words, any letter case), the line is marked in the side panel
-and the page control says who said it. Select **Turn on desktop alerts** to also get a
-notification; selecting it brings the meeting tab to the front. Lines that were already on
-the screen when the recording started do not start an alert.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Alert me when someone says | Empty | One keyword or phrase on each line. |
+| Turn on desktop alerts | Off | Asks Chrome for the notifications permission. |
 
-Limits:
+### More sites
 
-- It saves only what the captions show while the tab is open. Lines from before you turned
-  on captions, or from while the tab was closed, are not in the export.
-- The captions show no timestamps. Each time in the export is when the line first appeared,
-  counted from the first line.
-- The caption text is what Teams recognized. If you use translated captions, the export has
-  the language that you see.
-- Lines that were already on the screen when the recording started have no time.
-- **Pause** stops the recording. Lines from the pause are not recorded, also after you resume.
-  **Clear** deletes the recorded lines; the lines on the screen at that moment are not recorded again.
-- If captions come back after more than 10 minutes with none, the extension treats it as a new
-  meeting. The earlier lines show as **Earlier meeting** in the page control until you
-  **Save** or **Delete** them, so two meetings never go into one file.
-- Turn the feature off in **Options > Live captions**. An admin can disable it with the
-  `captionCaptureDisabled` policy, and the library with `libraryDisabled`.
-- **Clear** and **Delete** in the page control also delete the library copy of that recording.
+The extension always runs on teams.microsoft.com and teams.cloud.microsoft. Grant access only to
+the sites you use:
 
-Tell the other participants that you keep the captions. The rules of your organization and
-the law where you are can require their consent.
+- **Teams for GCC High** (gov.teams.microsoft.us)
+- **Teams for DoD** (dod.teams.microsoft.us)
+- **SharePoint frames**: only if the transcript panel is in a SharePoint frame.
 
-## Use
+**Grant access** asks Chrome; **Remove access** takes it back.
 
-- **On the page:** Copy and Download use the default format.
-- **Side panel:** all formats, filters, speaker names, redaction, preview, and file import.
-- **Keyboard:** `Alt+Shift+Y` copies and `Alt+Shift+D` downloads. (Version 0.1.0 used
-  `Alt+Shift+C`, which Teams uses to turn live captions on and off.) Change the keys in
-  `chrome://extensions/shortcuts`.
+### Experimental: network capture
 
-JSON export makes the transcript usable in a notebook:
+See [Network capture](#network-capture-experimental). Off by default.
+
+### Advanced: custom selectors
+
+Use these when Teams changes its page and the built-in adapters find no transcript. You do not
+need a new version of the extension.
+
+1. Open the transcript panel in Teams.
+2. Right-click one transcript line and select **Inspect**.
+3. Find a CSS selector for each part, and write it in the options:
+   - **row**: one transcript line, for example `[id^="sub-entry-"]`. Empty turns the custom
+     adapter off.
+   - **speaker**: the speaker name in a line.
+   - **timestamp**: the time in a line.
+   - **text**: the spoken text in a line.
+   - **scroller**: the element that scrolls the list (optional).
+4. Load the Teams tab again and capture.
+
+## Diagnostics
+
+**Diagnostics** at the bottom of the side panel shows a report for problem reports: the
+extension version, the browser, what the tab found, which adapter ran, the line and speaker
+counts, the warnings, and the settings that matter. It has **no transcript text and no names**.
+**Copy diagnostics** copies it.
+
+## Use the JSON export in code
+
+The JSON export is the full model of the meeting:
+
+```json
+{
+  "schema": 1,
+  "meeting": { "title": "Weekly sync", "start": "2026-12-16T15:00:00Z", "durationSec": 128 },
+  "speakers": [{ "id": "s1", "name": "Ana Ruiz" }, { "id": "s2", "name": "Sam Lee" }],
+  "segments": [
+    { "i": 0, "speaker": "s1", "startMs": 0, "endMs": 1000, "text": "Welcome, everyone.", "endEstimated": true }
+  ],
+  "notes": ["[1:10] Note: Ask about Q3."],
+  "tasks": ["[2:05] Ana Ruiz: Sam will send the budget by Friday."]
+}
+```
+
+For example, the talk time of each speaker in Python:
 
 ```python
 import json
 import pandas as pd
 
-model = json.load(open("Design_review_2026-12-01.json"))
+model = json.load(open("Weekly_sync_2026-12-16.json"))
+names = {speaker["id"]: speaker["name"] for speaker in model["speakers"]}
 segments = pd.DataFrame(model["segments"])
-talk_ms = (segments["endMs"] - segments["startMs"]).groupby(segments["speaker"]).sum()
+talk_ms = (segments["endMs"] - segments["startMs"]).groupby(segments["speaker"].map(names)).sum()
+print(talk_ms.sort_values(ascending=False) / 60000)  # minutes
 ```
 
 ## Privacy and security
 
-- The extension makes no network requests, except Ask Claude when you turn it on. The
-  manifest sets `connect-src https://api.anthropic.com` for the extension pages, so a
-  reviewer can verify that no other host is possible. Only the side panel and the options
-  page call the Claude API; the content script on the Teams page has no access to the key.
+- **No server.** The extension makes no network requests, except Ask Claude when you turn it on.
+  The manifest's content security policy permits only `https://api.anthropic.com`, so a reviewer
+  can verify that no other host is possible. Only the side panel and the options page call the
+  Claude API; the content script on the Teams page has no access to the key.
 - **Ask Claude** (off by default) sends the meeting text, your notes, the project background,
-  and your question to Anthropic only when you ask. The privacy settings apply first. The
-  API key is in `chrome.storage.local` of this profile, or, with **Keep the key after the
-  browser closes** off, in `chrome.storage.session` until the browser closes. Anthropic
-  handles the data under the terms of your Claude Console account. Make sure the people in
-  the meeting and your organization permit this. An admin can turn it off with the
-  `aiDisabled` policy.
-- Settings stay in `chrome.storage.local`. They do not sync to an account.
-- The last capture of each tab, and the recorded live captions of each tab, stay in
-  `chrome.storage.session`. Chrome deletes them when the browser closes, and the extension
-  deletes them when the tab closes.
-- **Saved meetings** (on by default) keeps each caption recording, with your bookmarks and
-  notes, in `chrome.storage.local` of this browser profile until the retention period ends or
-  you delete it. It is not encrypted beyond what the operating system gives the profile, and
-  it does not sync. Turn it off in the options if other people use this profile.
-- The optional host permission for `https://api.anthropic.com/*` lets Chrome skip the CORS
-  check for the Claude API. Chrome asks for it when you save or test a key.
-- Desktop alerts use the optional `notifications` permission. Chrome asks for it only when you
-  select **Turn on desktop alerts**.
+  and your question to Anthropic only when you ask. The privacy settings apply first. The API
+  key is in `chrome.storage.local` of this profile, or, with **Keep the key after the browser
+  closes** off, in `chrome.storage.session` until the browser closes.
+- **Settings** stay in `chrome.storage.local`. They do not sync to an account.
+- **Per-tab data:** the last capture of each tab and its recorded captions stay in
+  `chrome.storage.session`. Chrome deletes them when the browser closes; the extension deletes
+  them when the tab closes.
+- **Saved meetings** (on by default) keeps each recording, with your bookmarks, notes, and chat,
+  in `chrome.storage.local` of this profile until the retention period ends or you delete it.
+- **Permissions:** the optional `https://api.anthropic.com/*` host permission lets Chrome skip
+  the CORS check for the Claude API; Chrome asks for it when you save or test a key. Desktop
+  alerts use the optional `notifications` permission; Chrome asks only when you turn the
+  alerts on.
 - The extension does not read, store, or send access tokens or cookies.
-- Network capture adds one script (`src/injected/observer.ts`, less than 100 lines) to the
-  page. It reads only the body of responses whose URL looks like a transcript request.
-- The UI code uses no `innerHTML`. Page text cannot become markup.
+- Network capture adds one script (`src/injected/observer.ts`, less than 100 lines) to the page.
+  It reads only the body of responses whose URL looks like a transcript request.
+- The UI code uses no `innerHTML`, so page text cannot become markup.
 - CSV export puts an apostrophe before a cell that starts with `=`, `+`, `-`, or `@`, so a
   spreadsheet does not run the cell as a formula.
 
-A saved file is outside Microsoft Teams. Retention, data loss prevention, and eDiscovery
-rules of the tenant do not apply to the file. The extension shows a notice before the first
-export. An admin can restrict or disable export with a managed policy.
+A saved file is outside Microsoft Teams. Your tenant's retention, data loss prevention, and
+eDiscovery rules do not apply to it. Tell the participants when you record captions or send a
+meeting to Claude, and follow your organization's rules.
+
+## For admins
+
+An admin can manage the extension with a Chrome policy (`chrome.storage.managed`): disable
+export, copy, caption recording, saved meetings, or Ask Claude; limit the formats; force
+redaction; set redaction patterns; cap the retention; and replace the export notice. The
+[admin guide](docs/ADMIN.md) has the policy keys, an example policy file, and the permissions.
+
+## Troubleshooting and FAQ
+
+**No ON badge, and no page control.**
+Load the Teams tab again (the content script starts with the page). Check that you are on
+teams.microsoft.com or teams.cloud.microsoft, or grant the site in **More sites**. Then follow
+[First test on a real Teams page](#first-test-on-a-real-teams-page).
+
+**The capture says lines are missing.**
+Capture again, and do not scroll the transcript panel while the capture runs. For a long
+meeting, try [network capture](#network-capture-experimental).
+
+**Live captions are on, but the line count stays at 0.**
+Check that the captions show on the screen. Teams may have changed its caption markup: copy the
+diagnostics and report it.
+
+**The meeting did not end in Saved meetings.**
+Without the call controls, the extension waits 2 minutes with no captions before it treats the
+meeting as ended. The recording is saved every 15 seconds anyway, so nothing is lost.
+
+**Copy does nothing.**
+The browser copies only while the page has focus. Select **Copy now**, or use **Download**.
+
+**The side panel shows another tab.**
+The side panel follows the active tab. Select the meeting tab. If you opened a saved meeting,
+select **Back to this tab**.
+
+**I moved the project folder, and my saved meetings are gone.**
+Chrome gives an unpacked extension from a new folder a new identity. Load it from the old folder
+again to see the old data.
+
+**Ask Claude says the key is refused, but it is new.**
+Check that you copied the whole key, and that the Console organization of the key has credits.
+
+**Can Ask Claude read meetings from other profiles?**
+No. Each profile has its own data and key.
+
+**Does Ask Claude send anything when I only open the side panel?**
+No. Only a question sends data.
+
+**Does the extension work in the Teams desktop app?**
+No. Join the meeting in Chrome.
 
 ## Development
 
 ```text
 src/
-  core/         model, time, transforms, exporters, parsers, settings (no DOM, no chrome.*)
-  content/      content script: adapters, capture loop, page control
+  core/         model, time, transforms, exporters, parsers, settings, library, Ask Claude requests (no DOM, no chrome.*)
+  content/      content script: adapters, capture loop, caption recorder, meeting detection, page control
   injected/     MAIN-world network observer (optional)
-  background/   service worker
+  background/   service worker: storage writes, library, alerts, shortcuts
   sidepanel/    conversation, Ask Claude chat, saved meetings, preview, export, import
   popup/        toolbar popup
   options/      options page
-  shared/       messages, storage, clipboard and download actions
+  shared/       messages, storage, library, Claude API client, clipboard and download actions
 tests/
-  unit/         Vitest tests of core/
-  dom/          jsdom tests of the adapters and the capture loop
-  e2e/          browser test with the built extension and a mock Teams page
-  fixtures/     the mock page. All content is synthetic.
+  unit/         Vitest tests of core/ and Ask Claude
+  dom/          jsdom tests of the adapters, the capture loop, the caption recorder, and the conversation
+  e2e/          browser test with the built extension, a mock Teams page, and a mock Claude API
+  fixtures/     the mock pages. All content is synthetic.
 scripts/        build.sh, release.sh, make-icons.py
+docs/           ADMIN.md
 ```
 
 ```bash
 npm test                  # unit and DOM tests
+npm run typecheck         # TypeScript
 npm run build             # build into dist/
 npm run e2e               # browser test; set CHROME to Chrome for Testing or Chromium
 scripts/release.sh --e2e  # all checks, then release/recap-export-<version>.zip and a checksum
 ```
 
-When Teams changes its page: save a synthetic fixture of the new structure, add an adapter
-in `src/content/adapters/`, and add it to the chain in `adapters/index.ts`. Do not commit
-real transcripts.
+The build bundles each entry point with esbuild into plain ASCII JavaScript (Chrome refuses some
+Unicode in content scripts). The side panel and the options page share one chunk with the
+Claude SDK. The output is not minified, so that a reviewer can read it.
+
+When Teams changes its page: save a synthetic fixture of the new structure, add an adapter in
+`src/content/adapters/`, and add it to the chain in `adapters/index.ts`. Do not commit real
+transcripts.
 
 ## Known limits
 
@@ -303,17 +977,19 @@ real transcripts.
 - The request pattern of network capture is not verified on all Teams versions.
 - A download from the page control can fail in a sandboxed frame. Use the side panel.
 - A timestamp such as `14:32` is read as 14 minutes 32 seconds, not as a 24-hour clock time.
-- The page shows only start times. The extension calculates the end times for WebVTT and SRT.
-- Live captions: the caption selectors are from one live page (December 2026). If Teams
-  renames `data-tid="closed-caption-text"` or `data-tid="author"`, the recorder finds nothing.
+- Live captions: the caption selectors are from one live page (December 2026). If Teams renames
+  `data-tid="closed-caption-text"` or `data-tid="author"`, the recorder finds nothing.
 - The meeting-end detection and the captions-off warning look for the Teams call controls
   (`#hangup-button` and similar). They are not verified on a live meeting yet.
-- **Turn on captions** sends the Teams shortcut to the page. If a Teams version ignores it,
-  the button uses the menu; menu labels in other languages than English are not matched.
+- **Turn on captions** sends the Teams shortcut to the page. If a Teams version ignores it, the
+  button uses the menu; menu labels in other languages than English are not matched.
 - Ask Claude sends the whole meeting so far with each question. A long meeting costs more for
-  each question; the prompt cache lowers the cost of questions that come close together when
-  no new lines arrived.
-- During a live meeting, a cited line that the captions changed later can show different
-  text than the answer quotes.
-- These plan items are not built: Microsoft Graph mode, Edge Add-ons release.
-- The project uses the [MIT License](LICENSE).
+  each question.
+- During a live meeting, a cited line that the captions changed later can show different text
+  than the answer quotes.
+- Not built yet: Microsoft Graph mode, a Chrome Web Store or Edge Add-ons release.
+
+## License
+
+[MIT](LICENSE): anyone can use, copy, change, and share this code, also in commercial work, if
+they keep the copyright and license notice. The software comes with no warranty.
