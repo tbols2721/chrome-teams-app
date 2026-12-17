@@ -18,6 +18,10 @@ export interface Settings {
   header: boolean;
   /** The participant list at the top of an export (with the header). */
   participants: boolean;
+  /** Screenshots of shared content in the exports (images in Word and Web page). */
+  screenshots: boolean;
+  /** Takes a screenshot when someone starts to share, and each time the shared content changes. */
+  autoScreenshots: boolean;
   merge: boolean;
   filenameTemplate: string;
   chunkTokens: number;
@@ -72,6 +76,8 @@ export const DEFAULT_SETTINGS: Settings = {
   timestamps: true,
   header: true,
   participants: true,
+  screenshots: true,
+  autoScreenshots: false,
   merge: true,
   filenameTemplate: '{title}_{date}',
   chunkTokens: 6000,
@@ -121,6 +127,8 @@ export interface Policy {
   aiWebSearchDisabled: boolean;
   /** The extension does not read the People panel or the attendance report, and exports no participant list. */
   participantsDisabled: boolean;
+  /** The extension takes no screenshots of shared content. */
+  screenshotsDisabled: boolean;
   /** The providers that the user can select. Empty: all. */
   aiProviders: AiProvider[];
   noticeText: string;
@@ -139,6 +147,7 @@ export const DEFAULT_POLICY: Policy = {
   aiDisabled: false,
   aiWebSearchDisabled: false,
   participantsDisabled: false,
+  screenshotsDisabled: false,
   aiProviders: [],
   noticeText: '',
 };
@@ -196,6 +205,8 @@ export function sanitizeSettings(raw: unknown): Settings {
     timestamps: bool(source.timestamps, DEFAULT_SETTINGS.timestamps),
     header: bool(source.header, DEFAULT_SETTINGS.header),
     participants: bool(source.participants, DEFAULT_SETTINGS.participants),
+    screenshots: bool(source.screenshots, DEFAULT_SETTINGS.screenshots),
+    autoScreenshots: bool(source.autoScreenshots, DEFAULT_SETTINGS.autoScreenshots),
     merge: bool(source.merge, DEFAULT_SETTINGS.merge),
     filenameTemplate: template,
     chunkTokens: int(source.chunkTokens, DEFAULT_SETTINGS.chunkTokens, 200, 200_000),
@@ -251,6 +262,7 @@ export function sanitizePolicy(raw: unknown): Policy {
     aiDisabled: bool(source.aiDisabled, false),
     aiWebSearchDisabled: bool(source.aiWebSearchDisabled, false),
     participantsDisabled: bool(source.participantsDisabled, false),
+    screenshotsDisabled: bool(source.screenshotsDisabled, false),
     aiProviders: Array.isArray(source.aiProviders)
       ? AI_PROVIDERS.filter((provider) => (source.aiProviders as unknown[]).includes(provider))
       : [],

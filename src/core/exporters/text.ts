@@ -2,6 +2,7 @@
 
 import type { Transcript } from '../model';
 import { participantSection } from '../participants';
+import { placeScreenshots, shotCaption } from '../screenshots';
 import { formatDuration, formatShort, isoDate } from '../time';
 import { mergeConsecutive, toBlocks, type Block } from '../transforms';
 import type { ExportOptions } from './types';
@@ -56,7 +57,13 @@ export function renderText(transcript: Transcript, options: ExportOptions): stri
   }
   const notes = noteSections(transcript, (title) => title, (text) => `- ${text}`);
   if (notes.length > 0) lines.push(...notes, 'Transcript');
-  for (const block of blocksFor(transcript, options)) {
+  for (const item of placeScreenshots(blocksFor(transcript, options), transcript.screenshots)) {
+    if (item.kind === 'shot') {
+      // Text has no images: the line marks the place. Word and Web page show the image.
+      lines.push(`[${shotCaption(item.shot, formatShort)}]`);
+      continue;
+    }
+    const { block } = item;
     const time = options.timestamps && block.startMs !== null ? `[${formatShort(block.startMs)}] ` : '';
     lines.push(`${time}${block.speaker}: ${block.text}`);
   }
@@ -74,7 +81,12 @@ export function renderMarkdown(transcript: Transcript, options: ExportOptions): 
   }
   const notes = noteSections(transcript, (title) => `## ${title}\n`, (text) => `- ${text}`);
   if (notes.length > 0) lines.push(...notes, '## Transcript', '');
-  for (const block of blocksFor(transcript, options)) {
+  for (const item of placeScreenshots(blocksFor(transcript, options), transcript.screenshots)) {
+    if (item.kind === 'shot') {
+      lines.push(`*${mdEscape(shotCaption(item.shot, formatShort))} (the image is in the Word and Web page exports)*`, '');
+      continue;
+    }
+    const { block } = item;
     const time = options.timestamps && block.startMs !== null ? ` \`${formatShort(block.startMs)}\`` : '';
     lines.push(`**${block.speaker}**${time}  `, block.text, '');
   }

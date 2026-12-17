@@ -2,6 +2,7 @@
 // Only the service worker writes the library, one write after the other.
 // The side panel writes the bookmarks and notes of the meeting it shows.
 
+import { deleteShotsNow, pruneShotsNow, shotIds } from './screenshots';
 import { isTranscript, type Transcript } from '../core/model';
 import {
   annotationsKey,
@@ -131,6 +132,9 @@ export async function deleteEntriesNow(ids: string[], remember: boolean): Promis
   if (ids.length === 0) return;
   const drop = new Set(ids);
   const index = (await loadIndex()).filter((item) => !drop.has(item.id));
+  // The screenshot images of the meetings go with them.
+  const items = await chrome.storage.local.get(ids.map(libraryItemKey));
+  await deleteShotsNow(Object.values(items).flatMap((item) => shotIds(isTranscript(item) ? item : null)));
   await chrome.storage.local.remove(ids.flatMap((id) => [libraryItemKey(id), annotationsKey(id), chatKey(id)]));
   await chrome.storage.local.set({ [LIBRARY_INDEX_KEY]: index });
   if (remember) {
@@ -147,10 +151,14 @@ export async function pruneLibraryNow(days: number, now = Date.now()): Promise<n
   const index = await loadIndex();
   const ids = expiredIds(index, days, now);
   await deleteEntriesNow(ids, false);
+  // Screenshot images that no saved meeting uses.
+  const keptItems = await chrome.storage.local.get(index.filter((entry) => !ids.includes(entry.id)).map((entry) => libraryItemKey(entry.id)));
+  await pruneShotsNow(new Set(Object.values(keptItems).flatMap((item) => shotIds(isTranscript(item) ? item : null))), now);
   if (days > 0) {
     const kept = new Set(index.map((entry) => entry.id));
     const limit = now - days * 86_400_000;
-    const all = await chrome.storage.local.get(null);
+    // Only the notes and chats: the other keys can be large (transcripts, images).
+    const all = await chrome.storage.local.get((await localKeys()).filter((key) => key.startsWith('notes:') || key.startsWith('chat:')));
     const orphans = Object.entries(all)
       .filter(([key, value]) => {
         // Notes and Ask Claude chats of transcripts that are not in the library.
@@ -168,10 +176,18 @@ export async function pruneLibraryNow(days: number, now = Date.now()): Promise<n
 /** Worker only, inside serial(). Deletes all meetings (the policy turned the library off). */
 export async function purgeLibraryNow(): Promise<void> {
   await deleteEntriesNow((await loadIndex()).map((entry) => entry.id), true);
-  // Also the notes and chats of meetings that were never saved.
-  const all = await chrome.storage.local.get(null);
-  const left = Object.keys(all).filter((key) => key.startsWith('notes:') || key.startsWith('chat:'));
+  // Also the notes, chats, and screenshots of meetings that were never saved.
+  const left = (await localKeys()).filter((key) => key.startsWith('notes:') || key.startsWith('chat:'));
   if (left.length > 0) await chrome.storage.local.remove(left);
+  // Not the pictures of a recording that runs now: they go after 2 days, as the recording does.
+  await pruneShotsNow(new Set(), Date.now());
+}
+
+/** The keys of chrome.storage.local, without loading the values where Chrome can (getKeys, Chrome 130). */
+async function localKeys(): Promise<string[]> {
+  const area = chrome.storage.local as typeof chrome.storage.local & { getKeys?: () => Promise<string[]> };
+  if (typeof area.getKeys === 'function') return area.getKeys();
+  return Object.keys(await chrome.storage.local.get(null));
 }
 
 export { transcriptId };

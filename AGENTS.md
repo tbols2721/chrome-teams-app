@@ -93,8 +93,9 @@ Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by 
 - **Storage keys** (chrome.storage.local unless noted): `settings`, `library:index`,
   `library:t:<id>`, `library:projects`, `notes:<id>`, `chat:<id>`, `ai:key` (the Claude key) and
   `ai:key:openai` (local, or session when the user does not keep the keys), `ai:models:<provider>`
-  (the model list of the user's last refresh), `library:deleted` (session). Deleting a meeting must
-  delete its `notes:` and `chat:` keys too; retention and the `libraryDisabled` purge cover them.
+  (the model list of the user's last refresh), `shot:<id>` (a screenshot, a JPEG data URL) and
+  `shots:index` (screenshot ids with their times, for the clean-up), `library:deleted` (session). Deleting a meeting must
+  delete its `notes:`, `chat:`, and `shot:` keys too; retention and the `libraryDisabled` purge cover them.
 - **Content security policy**: `connect-src https://api.anthropic.com https://api.openai.com`
   for extension pages. Do not add other hosts. Do not call the AI APIs from the content script
   or the service worker, and never send an API key to a page.
@@ -220,7 +221,9 @@ Keep these in mind when a user reports a problem; they are listed in the README 
 - the call-control selectors (meeting start and end), **Turn on captions**, desktop alerts;
 - Ask AI against the real Claude API and the real OpenAI API (tested against mocks);
 - the People panel and attendance report reader (`src/content/roster.ts`, tested against
-  `tests/fixtures/roster.ts` and the mock meeting with `people=1`).
+  `tests/fixtures/roster.ts` and the mock meeting with `people=1`);
+- screenshots of shared content (`src/content/share.ts`: the share area by its labels, then a
+  frame of its video), tested against the mock meeting with `share=1` (a canvas stream).
 
 When Teams changes its page: write a synthetic fixture of the new structure, add an adapter in
 `src/content/adapters/`, add it to the chain in `adapters/index.ts`, and test it.

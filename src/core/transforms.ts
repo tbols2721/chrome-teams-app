@@ -1,6 +1,7 @@
 // Pure functions that take a transcript and return a new transcript.
 // They run after capture and before export.
 
+import { shotsInRange } from './screenshots';
 import type { Segment, Transcript } from './model';
 import { speakerName } from './model';
 
@@ -50,6 +51,14 @@ export function applyAliases(
         return { ...rest, name: spoken ?? `Participant ${others}` };
       }
       return { ...participant, name: spoken ?? (aliases[participant.name]?.trim() || participant.name) };
+    });
+  }
+  if (result.screenshots) {
+    result.screenshots = result.screenshots.map((shot) => {
+      if (!shot.sharer) return shot;
+      const { sharer, ...rest } = shot;
+      const name = renamed.get(sharer.toLowerCase()) ?? (anonymize ? undefined : aliases[sharer]?.trim() || sharer);
+      return name ? { ...rest, sharer: name } : rest;
     });
   }
   return result;
@@ -112,6 +121,9 @@ export function applyRedaction(transcript: Transcript, rules: RedactionRules): R
       return next;
     });
   }
+  if (result.screenshots) {
+    result.screenshots = result.screenshots.map((shot) => (shot.sharer ? { ...shot, sharer: redact(shot.sharer) } : shot));
+  }
   return { transcript: result, count, invalid };
 }
 
@@ -143,6 +155,7 @@ export function filterTranscript(transcript: Transcript, filter: ViewFilter): Tr
   result.segments = kept;
   const used = new Set(kept.map((segment) => segment.speaker));
   result.speakers = result.speakers.filter((speaker) => used.has(speaker.id));
+  if (result.screenshots) result.screenshots = shotsInRange(result.screenshots, filter.fromMs, filter.toMs);
   return result;
 }
 

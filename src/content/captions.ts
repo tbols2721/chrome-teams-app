@@ -19,6 +19,7 @@
 // the same elements, so the recorder saves the language that the user sees.
 
 import type { Participant } from '../core/participants';
+import type { Screenshot } from '../core/screenshots';
 import type { RawRow } from '../core/model';
 
 /** Selectors in order of preference. The later ones are fallbacks from other Teams versions. */
@@ -62,6 +63,8 @@ export interface CaptionSnapshot {
   ended?: boolean;
   /** The people that the page listed during this recording (the content script adds them). */
   participants?: Participant[];
+  /** The screenshots of shared content of this recording (references; the images are in their own keys). */
+  screenshots?: Screenshot[];
 }
 
 interface Binding {

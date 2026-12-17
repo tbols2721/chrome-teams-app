@@ -27,7 +27,16 @@ export type ContentRequest =
   | { type: 'rx-capture'; force?: boolean }
   | { type: 'rx-quick'; action: QuickAction }
   | { type: 'rx-cancel' }
-  | { type: 'rx-new-meeting' };
+  | { type: 'rx-new-meeting' }
+  | { type: 'rx-screenshot' };
+
+/** The answer to rx-screenshot and screenshot. */
+export interface ScreenshotResponse {
+  ok: boolean;
+  /** The screenshots of the recording, after this one. */
+  count?: number;
+  error?: string;
+}
 
 /** The message after New meeting, for the page control and the side panel. */
 export function newMeetingText(result: NewMeetingResponse): string {
@@ -66,6 +75,11 @@ export type WorkerRequest =
   | { type: 'captions-clear' }
   /** Ends the recording of the tab and starts a new one. tabId: from the side panel; the page control uses its own tab. */
   | { type: 'new-meeting'; tabId?: number }
+  /** Takes a screenshot of the shared content of the tab (from the side panel). */
+  | { type: 'screenshot'; tabId?: number }
+  /** Content script: stores the image of a new screenshot. */
+  | { type: 'screenshot-save'; id: string; image: string; takenAt: number }
+  | { type: 'screenshot-delete'; ids: string[] }
   /** Saves a meeting to the library. "ended" is true when the meeting is over. */
   | { type: 'library-save'; model: Transcript; ended?: boolean }
   | { type: 'library-delete'; ids: string[] }

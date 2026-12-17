@@ -143,8 +143,8 @@ describe('chunked AI text', () => {
 });
 
 describe('exporter list', () => {
-  it('has nine formats with different identifiers', () => {
-    expect(new Set(EXPORTERS.map((exporter) => exporter.id)).size).toBe(9);
+  it('has ten formats with different identifiers', () => {
+    expect(new Set(EXPORTERS.map((exporter) => exporter.id)).size).toBe(10);
     for (const exporter of EXPORTERS) expect(exporter.render(model, OPTIONS).length).toBeGreaterThan(0);
   });
 });

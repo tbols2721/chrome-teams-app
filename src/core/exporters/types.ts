@@ -1,6 +1,6 @@
 import type { Transcript } from '../model';
 
-export type FormatId = 'txt' | 'md' | 'compact' | 'chunks' | 'vtt' | 'srt' | 'json' | 'csv' | 'docx';
+export type FormatId = 'txt' | 'md' | 'compact' | 'chunks' | 'vtt' | 'srt' | 'json' | 'csv' | 'docx' | 'html';
 
 export interface ExportOptions {
   timestamps: boolean;

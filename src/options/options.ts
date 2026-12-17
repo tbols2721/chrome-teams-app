@@ -393,6 +393,7 @@ function policySummary(policy: Policy): HTMLElement | null {
   if (policy.aiDisabled) lines.push('Ask AI is disabled.');
   if (policy.aiWebSearchDisabled) lines.push('Web search in Ask AI is disabled.');
   if (policy.participantsDisabled) lines.push('The participant list is disabled.');
+  if (policy.screenshotsDisabled) lines.push('Screenshots of shared content are disabled.');
   if (policy.aiProviders.length > 0) lines.push(`Permitted Ask AI providers: ${policy.aiProviders.map((provider) => PROVIDERS[provider].name).join(', ')}.`);
   if (lines.length === 0) return null;
   return el('div', { class: 'warn' }, [
@@ -444,6 +445,18 @@ async function main(): Promise<void> {
       'participants',
       policy.participantsDisabled,
       'With the header. The list comes from the People panel of a meeting and the attendance report of a recap.',
+    ),
+    toggle(
+      'Include screenshots of shared content',
+      'screenshots',
+      policy.screenshotsDisabled,
+      'Word and Web page show each image at its time; the text formats mark the place.',
+    ),
+    toggle(
+      'Take screenshots automatically when someone shares',
+      'autoScreenshots',
+      policy.screenshotsDisabled,
+      'One when a share starts, and one each time the shared content changes and then stays still. Only the shared content, not the Teams window. The images stay in this browser.',
     ),
     toggle('Join consecutive lines of one speaker', 'merge'),
     field('Chunk size (tokens)', numberInput('chunkTokens'), 'For "Chunked AI text". One token is approximately 4 characters.'),

@@ -21,10 +21,12 @@ import {
   type ContentRequest,
   type FrameState,
   type NewMeetingResponse,
+  type ScreenshotResponse,
   type TabStatus,
   type WorkerRequest,
 } from '../shared/messages';
 import { loadPolicy, loadSettings, onStoreChanged } from '../shared/store';
+import { deleteShotsNow, saveShotNow } from '../shared/screenshots';
 
 const STATIC_HOSTS = ['https://teams.microsoft.com/*', 'https://teams.cloud.microsoft/*'];
 const CONTENT_SCRIPT_ID = 'recap-export-content-optional';
@@ -115,6 +117,12 @@ async function newMeeting(tabId: number): Promise<NewMeetingResponse> {
   return response ?? { ok: true, lines: 0, saved: false };
 }
 
+/** A screenshot of the shared content: the frame that shows a share answers. */
+async function takeScreenshot(tabId: number): Promise<ScreenshotResponse> {
+  const response = await sendToTab<ScreenshotResponse>(tabId, { type: 'rx-screenshot' });
+  return response ?? { ok: false, error: 'No shared content is on the screen of this tab. When someone shares, select Screenshot again.' };
+}
+
 async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const senderTab = sender.tab?.id;
   switch (message.type) {
@@ -155,6 +163,20 @@ async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSend
         await pruneLibraryNow(retentionDays(settings.libraryDays, policy.libraryMaxDays));
         return { ok: true, id: entry.id, projectId: entry.projectId ?? null };
       });
+    }
+    case 'screenshot': {
+      const tabId = message.tabId ?? senderTab;
+      return tabId === undefined ? { ok: false } : takeScreenshot(tabId);
+    }
+    case 'screenshot-save': {
+      if ((await loadPolicy()).screenshotsDisabled) return { ok: false };
+      const { id, image, takenAt } = message;
+      return { ok: await serial(() => saveShotNow(id, image, takenAt)) };
+    }
+    case 'screenshot-delete': {
+      const ids = message.ids.filter((id) => typeof id === 'string');
+      await serial(() => deleteShotsNow(ids));
+      return { ok: true };
     }
     case 'library-delete': {
       const ids = message.ids.filter((id) => typeof id === 'string');
@@ -364,6 +386,10 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 chrome.commands.onCommand.addListener((command, tab) => {
   const tabId = tab?.id;
   if (tabId === undefined) return;
+  if (command === 'take-screenshot') {
+    void takeScreenshot(tabId);
+    return;
+  }
   const action = command === 'copy-transcript' ? 'copy' : command === 'download-transcript' ? 'download' : null;
   if (!action) return;
   void getFrames(tabId).then((frames) => sendToTab(tabId, { type: 'rx-quick', action }, bestFrame(frames)?.frameId));

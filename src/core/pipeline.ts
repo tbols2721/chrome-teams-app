@@ -31,6 +31,7 @@ export function prepare(
     custom: [...policy.redactionPatterns, ...settings.redactCustom],
   });
   if (policy.participantsDisabled) delete result.transcript.participants;
+  if (policy.screenshotsDisabled) delete result.transcript.screenshots;
   return { transcript: result.transcript, redactions: result.count, invalidPatterns: result.invalid };
 }
 
@@ -79,7 +80,9 @@ export interface Rendered {
 export function renderExport(prepared: Transcript, format: FormatId, settings: Settings): Rendered {
   const exporter = getExporter(format);
   // JSON has no header: the participant option applies to its data.
-  const data = settings.participants ? prepared : { ...prepared, participants: undefined };
+  const data: Transcript = { ...prepared };
+  if (!settings.participants) delete data.participants;
+  if (!settings.screenshots) delete data.screenshots;
   return {
     format,
     data: exporter.render(data, exportOptions(settings)),

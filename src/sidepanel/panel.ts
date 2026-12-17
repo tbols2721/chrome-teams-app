@@ -23,8 +23,10 @@ import {
 import { formatDuration, formatShort, parseTimestamp } from '../core/time';
 import { NO_FILTER, speakerStats, type ViewFilter } from '../core/transforms';
 import { copyText, downloadRendered } from '../shared/actions';
+import { imageFormat, withShotImages } from '../shared/screenshots';
+import { ScreenshotsView } from './screenshots';
 import { clear, el } from '../shared/dom';
-import { newMeetingText, send, type CaptureProgress, type CaptureResponse, type NewMeetingResponse, type TabStatus } from '../shared/messages';
+import { newMeetingText, send, type CaptureProgress, type CaptureResponse, type NewMeetingResponse, type ScreenshotResponse, type TabStatus } from '../shared/messages';
 import { ConversationView } from './conversation';
 import { ChatView, type AskContext, type Availability } from './chat';
 import { formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
@@ -43,6 +45,7 @@ import {
   type Annotations,
   type LibraryEntry,
   type MarkKind,
+  segmentKey,
 } from '../core/library';
 import { loadAnnotations, loadIndex, loadItem, loadProjects, saveAnnotations } from '../shared/library';
 import { loadPolicy, loadSettings, onStoreChanged, saveSettings } from '../shared/store';
@@ -67,6 +70,8 @@ let annotationsId: string | null = null;
 let annotationsReady = false;
 /** A meeting from the library. While it shows, the tab does not replace it. */
 let viewingSaved: LibraryEntry | null = null;
+/** The time of the copy that Copy or Download took from the page (see refreshForExport). */
+let freshCapturedAt: string | null = null;
 let projects: Project[] = [];
 let libraryIndex: LibraryEntry[] = [];
 /** The project filter of Saved meetings: "all", "none", or a project id. */
@@ -85,6 +90,10 @@ const newMeetingButton = el('button', {
   text: 'New meeting',
   title: 'Save the meeting of this tab and start empty for the next one',
 });
+const screenshotButton = el('button', {
+  text: 'Screenshot',
+  title: 'Take a screenshot of the content that someone shares in the meeting (Alt+Shift+S). It goes into the transcript at its time.',
+});
 const fileInput = el('input', { type: 'file', hidden: true, attrs: { accept: '.vtt,.json,text/vtt,application/json' } });
 const stopButton = el('button', { text: 'Stop', hidden: true });
 const progressFill = el('div');
@@ -99,6 +108,7 @@ const participantsList = el('ul', { class: 'participants' });
 const participantsHint = el('p', { class: 'quiet small' });
 const participantsTitle = el('summary', { text: 'Participants' });
 const participantsSection = el('details', { class: 'participants-section', hidden: true }, [participantsTitle, participantsHint, participantsList]);
+const screenshotsCheck = el('input', { type: 'checkbox' });
 const mergeCheck = el('input', { type: 'checkbox' });
 const emailCheck = el('input', { type: 'checkbox' });
 const phoneCheck = el('input', { type: 'checkbox' });
@@ -137,6 +147,23 @@ const chat = new ChatView({
   copy: (text) => copyText(text),
 });
 const aiTitle = el('strong', { text: 'Ask AI' });
+const screenshotsView = new ScreenshotsView({
+  revealAt: (offsetMs) => {
+    // The first line at or after the screenshot.
+    const segment = model?.segments.find((item) => item.startMs !== null && item.startMs >= offsetMs) ?? model?.segments.at(-1);
+    if (!segment) return;
+    conversationSection.open = true;
+    if (!conversation.reveal(segmentKey(segment))) setStatus('That line is not in this transcript any more.', 'error');
+  },
+  remove: async (id) => {
+    await send({ type: 'screenshot-delete', ids: [id] });
+    setStatus('The screenshot is deleted.', 'good');
+  },
+  setAuto: (on) => {
+    void persist({ autoScreenshots: on });
+    setStatus(on ? 'Automatic screenshots are on: a screenshot when someone starts to share, and each time the content changes.' : 'Automatic screenshots are off.', 'good');
+  },
+});
 const aiSection = el('details', { class: 'ai', attrs: { open: '' } }, [el('summary', {}, [aiTitle]), aiNotice, chat.element]);
 const projectFilter = el('select', { attrs: { 'aria-label': 'Show the meetings of' } });
 const activeProjectSelect = el('select', { attrs: { 'aria-label': 'New meetings go to' } });
@@ -186,6 +213,10 @@ function renderControls(): void {
   headerCheck.checked = settings.header;
   participantsCheck.checked = settings.participants;
   participantsCheck.disabled = policy.participantsDisabled;
+  screenshotsCheck.checked = settings.screenshots;
+  screenshotsCheck.disabled = policy.screenshotsDisabled;
+  screenshotButton.hidden = policy.screenshotsDisabled;
+  screenshotsView.setAuto(settings.autoScreenshots, policy.screenshotsDisabled);
   mergeCheck.checked = settings.merge;
   emailCheck.checked = settings.redactEmail || policy.forceRedaction;
   phoneCheck.checked = settings.redactPhone || policy.forceRedaction;
@@ -348,7 +379,7 @@ function renderPreview(): void {
   const rendered = renderExport(prepared.transcript, format, settings);
   current = { prepared, rendered };
 
-  const text = rendered.binary
+  const text = rendered.binary || rendered.format === 'html'
     ? renderText(prepared.transcript, exportOptions(settings))
     : (rendered.data as string);
   preview.textContent =
@@ -685,11 +716,17 @@ function schedulePreview(): void {
   previewTimer = setTimeout(renderPreview, 120);
 }
 
+function renderScreenshots(): void {
+  screenshotsView.element.hidden = policy.screenshotsDisabled || (!model?.screenshots?.length && tabId === null);
+  void screenshotsView.update(policy.screenshotsDisabled ? null : model);
+}
+
 function renderAll(): void {
   renderControls();
   renderSavedBanner();
   renderHeader();
   renderParticipants();
+  renderScreenshots();
   renderSpeakers();
   renderPreview();
 }
@@ -730,6 +767,7 @@ function updateLive(next: Transcript): void {
   renderLiveMark();
   renderHeader();
   renderParticipants();
+  renderScreenshots();
   if (speakersChanged) renderSpeakers();
   schedulePreview();
 }
@@ -758,6 +796,8 @@ async function refreshFromTab(live = false): Promise<void> {
     model.capture.method === 'captions' &&
     next.meeting.start === model.meeting.start;
   if (live && sameTab && sameRecording) updateLive(next);
+  // The copy that Copy or Download just took: the view stays.
+  else if (sameTab && next !== null && freshCapturedAt !== null && next.capture.capturedAt === freshCapturedAt) adoptFresh(next);
   else {
     if (live) lastLiveUpdate = Date.now();
     setModel(next);
@@ -813,6 +853,19 @@ async function startNewMeeting(): Promise<void> {
   setStatus(response ? newMeetingText(response) : 'The page did not answer. Load the Teams tab again, then try again.', response ? 'good' : 'error');
 }
 
+async function takeScreenshot(): Promise<void> {
+  if (tabId === null) return;
+  screenshotButton.disabled = true;
+  const response = await send<ScreenshotResponse>({ type: 'screenshot', tabId });
+  screenshotButton.disabled = false;
+  if (response?.ok) {
+    setStatus(`Screenshot ${response.count ?? ''} is saved. It goes into the Word and Web page exports at its time.`.replace('  ', ' '), 'good');
+    screenshotsView.element.open = true;
+  } else {
+    setStatus(response?.error ?? 'No shared content is on the screen of this tab. When someone shares, select Screenshot again.', 'error');
+  }
+}
+
 async function importFile(file: File): Promise<void> {
   try {
     const text = await file.text();
@@ -862,17 +915,56 @@ function confirmNotice(): Promise<boolean> {
   });
 }
 
+/**
+ * The copy in the panel is from the last capture or caption update; the page
+ * can have more lines since (a recap that loaded more, a recording that grew).
+ * Copy and Download take the transcript again first, as the page control does,
+ * and keep the filters of the panel.
+ */
+async function refreshForExport(): Promise<void> {
+  if (viewingSaved || tabId === null || !model || model.capture.method === 'import') return;
+  setBusy(true);
+  setStatus('Reading the whole transcript from the page…');
+  const response = await send<CaptureResponse>({ type: 'capture', tabId, force: false });
+  setBusy(false);
+  if (!response?.ok || viewingSaved) {
+    setStatus('The page did not give the transcript again: the export has the lines in this panel.', 'error');
+    return;
+  }
+  adoptFresh(response.model);
+}
+
+/** A new copy of the same view: the filters, the speaker table, and the scroll position stay. */
+function adoptFresh(next: Transcript): void {
+  const speakersChanged = speakerKey(model) !== speakerKey(next);
+  model = next;
+  freshCapturedAt = next.capture.capturedAt;
+  void syncAnnotations();
+  renderHeader();
+  renderParticipants();
+  renderScreenshots();
+  if (speakersChanged) renderSpeakers();
+  clearTimeout(previewTimer);
+  renderPreview();
+}
+
 async function runExport(action: 'copy' | 'download'): Promise<void> {
   if (!current || policy.exportDisabled) return;
   if (!(await confirmNotice())) return;
+  await refreshForExport();
+  if (!current) return;
   const { rendered, prepared } = current;
   if (prepared.transcript.segments.length === 0) {
     setStatus('The filter leaves no lines to export.', 'error');
     return;
   }
   if (action === 'download') {
-    downloadRendered(rendered);
-    setStatus(`Saved ${rendered.filename}.`, 'good');
+    // Word and Web page show the screenshots: their images load only for the file.
+    const file = imageFormat(rendered.format) && prepared.transcript.screenshots?.length
+      ? renderExport(await withShotImages(prepared.transcript), rendered.format, settings)
+      : rendered;
+    downloadRendered(file);
+    setStatus(`Saved ${file.filename}.`, 'good');
     return;
   }
   if (policy.clipboardDisabled || rendered.binary) return;
@@ -896,6 +988,8 @@ searchPageButton.addEventListener('click', () => void runCapture(true));
 stopButton.addEventListener('click', () => tabId !== null && void send({ type: 'cancel', tabId }));
 importButton.addEventListener('click', () => fileInput.click());
 newMeetingButton.addEventListener('click', () => void startNewMeeting());
+screenshotButton.addEventListener('click', () => void takeScreenshot());
+screenshotsCheck.addEventListener('change', () => void persist({ screenshots: screenshotsCheck.checked }));
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   if (file) void importFile(file);
@@ -974,19 +1068,20 @@ const app = document.getElementById('app');
 app?.append(
   title,
   stats,
-  el('div', { class: 'row' }, [captureButton, searchPageButton, importButton, stopButton, newMeetingButton, fileInput]),
+  el('div', { class: 'row' }, [captureButton, searchPageButton, importButton, stopButton, screenshotButton, newMeetingButton, fileInput]),
   progressBar,
   status,
   savedBanner,
   warnings,
   participantsSection,
+  screenshotsView.element,
   conversationSection,
   aiSection,
   librarySection,
   el('h2', { text: 'Format' }),
   el('div', { class: 'stack' }, [
     formatSelect,
-    el('div', { class: 'row' }, [check(timestampsCheck, 'Timestamps'), check(headerCheck, 'Header'), check(participantsCheck, 'Participants'), check(mergeCheck, 'Join lines of one speaker')]),
+    el('div', { class: 'row' }, [check(timestampsCheck, 'Timestamps'), check(headerCheck, 'Header'), check(participantsCheck, 'Participants'), check(screenshotsCheck, 'Screenshots'), check(mergeCheck, 'Join lines of one speaker')]),
   ]),
   el('h2', { text: 'Filter the export' }),
   el('div', { class: 'stack' }, [el('div', { class: 'row spread' }, [fromInput, toInput]), searchInput]),

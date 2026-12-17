@@ -13,7 +13,7 @@
     },
     "allowedFormats": {
       "title": "Permitted export formats",
-      "description": "Format identifiers: txt, md, compact, chunks, vtt, srt, json, csv, docx. An empty list disables export.",
+      "description": "Format identifiers: txt, md, compact, chunks, vtt, srt, json, csv, docx, html. An empty list disables export.",
       "type": "array",
       "items": { "type": "string" }
     },
@@ -68,6 +68,11 @@
     "participantsDisabled": {
       "title": "Disable the participant list",
       "description": "The extension does not read the People panel of a meeting or the attendance report of a recap, and exports no participant list.",
+      "type": "boolean"
+    },
+    "screenshotsDisabled": {
+      "title": "Disable screenshots of shared content",
+      "description": "The extension takes no screenshots of the content that people share in a meeting, by hand or automatically.",
       "type": "boolean"
     },
     "aiProviders": {

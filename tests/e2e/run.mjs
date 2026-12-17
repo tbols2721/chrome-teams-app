@@ -680,6 +680,81 @@ try {
   await nextMeeting.close();
   step('the People panel lists a person who never speaks; New meeting saves the recording with its participants, downloads it, empties the side panel, and the next captions start a new recording');
 
+  // 7f. Screenshots of shared content: by hand, then automatic, in the gallery and in the Word and Web page exports.
+  const shareMeeting = await context.newPage();
+  watch(shareMeeting);
+  await shareMeeting.goto('https://teams.microsoft.com/meeting?lines=3&step=15&share=1');
+  const sharePanel = await context.newPage();
+  watch(sharePanel);
+  await sharePanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await shareMeeting.bringToFront();
+  await shareMeeting.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
+  await shareMeeting.waitForFunction(() => document.querySelector('video')?.readyState >= 2, null, { timeout: 10_000 });
+  await poll(() => sharePanel.locator('.conversation .line').count(), (count) => count === 3, 'the side panel shows the 3 lines');
+  await sharePanel.getByRole('button', { name: 'Screenshot', exact: true }).click();
+  await sharePanel.getByText(/^Screenshot 1 is saved\./).waitFor();
+  await sharePanel.locator('summary', { hasText: 'Screenshots (1)' }).waitFor();
+  assert.match(await sharePanel.locator('.shot-meta').first().innerText(), /Shared by Avery Stone/);
+  await poll(() => widgetText(shareMeeting), (text) => /1 screenshot/.test(text), 'the page control counts the screenshot');
+  // Automatic: a new slide, still for one check, gives a second screenshot. The same slide gives none.
+  await sharePanel.getByLabel(/Take screenshots automatically/).check();
+  await poll(() => worker.evaluate(async () => (await chrome.storage.local.get('settings')).settings.autoScreenshots), (on) => on === true, 'automatic screenshots are on');
+  await shareMeeting.evaluate(() => window.mockSlide(2));
+  await poll(() => sharePanel.locator('.shot').count(), (count) => count === 2, 'a new slide gives an automatic screenshot', 150);
+  await shareMeeting.waitForTimeout(5_000);
+  assert.equal(await sharePanel.locator('.shot').count(), 2, 'a slide that does not change gives no other screenshot');
+  assert.match(await sharePanel.locator('.shot').nth(1).innerText(), /automatic/);
+  const shotIndex = await local('shots:index');
+  assert.equal(Object.keys(shotIndex).length >= 2, true, 'the images are stored');
+  // The larger view.
+  await sharePanel.locator('.shot-thumb').first().click();
+  await sharePanel.locator('dialog.shot-dialog[open] img').waitFor();
+  await sharePanel.screenshot({ path: path.join(shots, '17-screenshot-view.png') });
+  await sharePanel.getByRole('button', { name: 'Close' }).click();
+  await sharePanel.screenshot({ path: path.join(shots, '18-screenshots.png'), fullPage: true });
+  // The panel can hold an older, shorter copy (an earlier capture). Download takes the whole transcript again.
+  const shareTab = await tabIdOf(shareMeeting);
+  const fullCopy = await worker.evaluate(async (key) => (await chrome.storage.session.get(key))[key], `model:${shareTab}`);
+  await sharePanel.evaluate(
+    ([tabId, model]) => chrome.runtime.sendMessage({ type: 'set-model', tabId, model }),
+    [shareTab, { ...fullCopy, segments: fullCopy.segments.slice(0, 1), capture: { ...fullCopy.capture, capturedAt: '2026-01-01T00:00:00.000Z' } }],
+  );
+  await poll(() => sharePanel.locator('.conversation .line').count(), (count) => count === 1, 'the panel shows the older copy of 1 line');
+  // Web page: all the lines, both images after the line before them, with escaped text.
+  await sharePanel.getByLabel('Export format').selectOption('html');
+  await sharePanel.waitForTimeout(300);
+  const [htmlFile] = await Promise.all([sharePanel.waitForEvent('download'), sharePanel.getByRole('button', { name: 'Download' }).click()]);
+  const htmlPath = path.join(shots, htmlFile.suggestedFilename());
+  await htmlFile.saveAs(htmlPath);
+  const html = readFileSync(htmlPath, 'utf8');
+  assert.equal(html.match(/<img src="data:image\/jpeg;base64,/g)?.length, 2, 'the web page has the two images');
+  assert.ok(html.includes('shared by Avery Stone</figcaption>'));
+  assert.ok(html.includes('Caption line 3'), 'Download exports all the lines of the page, not the older copy');
+  assert.ok(html.indexOf('Caption line 3') < html.indexOf('<figure>'), 'the screenshots come after the lines before them');
+  await poll(() => sharePanel.locator('.conversation .line').count(), (count) => count === 3, 'the panel shows the lines that it exported');
+  // Word: the images are parts of the file.
+  await sharePanel.getByLabel('Export format').selectOption('docx');
+  await sharePanel.waitForTimeout(300);
+  const [shotDocx] = await Promise.all([sharePanel.waitForEvent('download'), sharePanel.getByRole('button', { name: 'Download' }).click()]);
+  const shotDocxPath = path.join(shots, `shots-${shotDocx.suggestedFilename()}`);
+  await shotDocx.saveAs(shotDocxPath);
+  execFileSync('unzip', ['-tq', shotDocxPath]);
+  const parts = execFileSync('unzip', ['-Z1', shotDocxPath]).toString().split('\n').filter(Boolean);
+  assert.ok(parts.includes('word/media/shot1.jpeg') && parts.includes('word/media/shot2.jpeg'), parts.join(', '));
+  execFileSync('python3', ['-c', 'import sys, xml.dom.minidom as m, zipfile as z; f = z.ZipFile(sys.argv[1]); [m.parseString(f.read(n)) for n in f.namelist() if not n.endswith(".jpeg")]', shotDocxPath]);
+  const jpeg = execFileSync('unzip', ['-p', shotDocxPath, 'word/media/shot1.jpeg']);
+  assert.equal(jpeg.subarray(0, 3).toString('hex'), 'ffd8ff', 'the image is a JPEG');
+  // Delete one (two steps): it leaves the gallery and the storage.
+  const firstId = Object.keys(shotIndex).sort()[0];
+  await sharePanel.locator('.shot').first().getByRole('button', { name: 'Delete' }).click();
+  await sharePanel.locator('.shot').first().getByRole('button', { name: 'Delete now' }).click();
+  await poll(() => sharePanel.locator('.shot').count(), (count) => count === 1, 'the deleted screenshot leaves the gallery');
+  assert.equal(await local(`shot:${firstId}`), undefined, 'the image is deleted');
+  await sharePanel.getByLabel(/Take screenshots automatically/).uncheck();
+  await sharePanel.close();
+  await shareMeeting.close();
+  step('Screenshot takes only the shared video with the name of the person who shares; automatic screenshots follow a new slide; Download takes the whole transcript again; Word and Web page show the images at their time; Delete removes the image');
+
   // 8. Popup page loads.
   const popup = await context.newPage();
   watch(popup);

@@ -64,6 +64,7 @@ export interface WidgetHandlers {
   onCaptionsPause(): void;
   onCaptionsClear(): void;
   onNewMeeting(): void;
+  onScreenshot(): void;
   onPreviousDownload(): void;
   onPreviousDelete(): void;
   onTurnOnCaptions(): void;
@@ -141,6 +142,11 @@ export class Widget {
       title: 'Delete the recorded caption lines',
       on: { click: handlers.onCaptionsClear },
     });
+    const screenshot = el('button', {
+      text: 'Screenshot',
+      title: 'Take a screenshot of the shared content (Alt+Shift+S)',
+      on: { click: handlers.onScreenshot },
+    });
     const newMeeting = el('button', {
       text: 'New meeting',
       title: 'End this recording (it is saved) and start a new one with the next captions',
@@ -150,6 +156,7 @@ export class Widget {
       this.captionsDot,
       this.captionsLabel,
       this.captionsPause,
+      screenshot,
       newMeeting,
       captionsClear,
     ]);
@@ -235,11 +242,13 @@ export class Widget {
   }
 
   /** Shows the live caption recorder state. A count of 0 with no live captions hides it. */
-  setCaptions(count: number, paused: boolean, live: boolean, people = 0): void {
+  setCaptions(count: number, paused: boolean, live: boolean, people = 0, screenshots = 0): void {
     this.captions.hidden = count === 0 && !live;
     this.captionsDot.className = paused || !live ? 'dot off' : 'dot';
     const state = paused ? 'Paused' : live ? 'Recording captions' : 'Captions saved';
-    const who = people > 0 ? `, ${people} ${people === 1 ? 'person' : 'people'}` : '';
+    const who =
+      (people > 0 ? `, ${people} ${people === 1 ? 'person' : 'people'}` : '') +
+      (screenshots > 0 ? `, ${screenshots} ${screenshots === 1 ? 'screenshot' : 'screenshots'}` : '');
     this.captionsLabel.textContent = `${state}: ${count} ${count === 1 ? 'line' : 'lines'}${who}`;
     this.captionsPause.textContent = paused ? 'Resume' : 'Pause';
   }

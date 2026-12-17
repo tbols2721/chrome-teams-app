@@ -2,6 +2,7 @@
 // Each exporter reads only this model.
 
 import type { Participant } from './participants';
+import type { Screenshot } from './screenshots';
 import { parseTimestamp } from './time';
 
 export const SCHEMA_VERSION = 1 as const;
@@ -53,6 +54,8 @@ export interface Transcript {
   capture: CaptureInfo;
   /** Everyone that the page listed in the meeting (People panel or attendance report), speakers or not. */
   participants?: Participant[];
+  /** Screenshots of shared content, by time. The images are in their own storage keys. */
+  screenshots?: Screenshot[];
 }
 
 /** One row as a capture source reads it, before the model is built. */
@@ -215,7 +218,10 @@ export function isTranscript(value: unknown): value is Transcript {
   const participantsOk =
     value.participants === undefined ||
     (Array.isArray(value.participants) && value.participants.every((item) => isRecord(item) && typeof item.name === 'string'));
-  return speakersOk && segmentsOk && participantsOk;
+  const screenshotsOk =
+    value.screenshots === undefined ||
+    (Array.isArray(value.screenshots) && value.screenshots.every((item) => isRecord(item) && typeof item.id === 'string' && typeof item.takenAt === 'number'));
+  return speakersOk && segmentsOk && participantsOk && screenshotsOk;
 }
 
 export function speakerName(transcript: Transcript, id: string): string {

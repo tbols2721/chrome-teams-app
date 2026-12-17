@@ -18,7 +18,16 @@ import {
   type Settings,
 } from '../core/settings';
 import { copyText, downloadRendered } from '../shared/actions';
-import { newMeetingText, send, type CaptureResponse, type ContentRequest, type FrameState, type NewMeetingResponse, type QuickAction } from '../shared/messages';
+import {
+  newMeetingText,
+  send,
+  type CaptureResponse,
+  type ContentRequest,
+  type FrameState,
+  type NewMeetingResponse,
+  type QuickAction,
+  type ScreenshotResponse,
+} from '../shared/messages';
 import { loadPolicy, loadSettings, onStoreChanged, saveSettings } from '../shared/store';
 import { findPanel, type FoundPanel } from './adapters';
 import { captureRows } from './capture';
@@ -30,6 +39,9 @@ import { captionAreaPresent, inCall, turnOnCaptions } from './meeting';
 import { readMeetingMeta } from './meta';
 import { mergeParticipants, sanitizeParticipants, type Participant } from '../core/participants';
 import { readParticipants } from './roster';
+import { imageFormat, withShotImages } from '../shared/screenshots';
+import { AUTO_CHANGE, imageDifference, isBlank, MAX_SCREENSHOTS, newShotId, sanitizeScreenshots, withOffsets, type Screenshot } from '../core/screenshots';
+import { findShare, frameSignature, grabFrame, type FoundShare } from './share';
 import { Widget } from './widget';
 
 const PARTICIPANT_SCAN_INTERVAL_MS = 2000;
@@ -76,6 +88,13 @@ let previousRecording: CaptionSnapshot | null = null;
 /** The people that the page listed (People panel, attendance report) since this recording started. */
 let participants: Participant[] = [];
 let participantTimer: ReturnType<typeof setTimeout> | undefined;
+/** The screenshots of shared content since this recording started. */
+let shots: Screenshot[] = [];
+let shooting = false;
+/** The small image of the last screenshot, and of the last automatic check. */
+let lastShotSignature: Uint8Array | null = null;
+let lastTickSignature: Uint8Array | null = null;
+let lastAutoShotAt = 0;
 let librarySaveTimer: ReturnType<typeof setTimeout> | undefined;
 let meetingTimer: ReturnType<typeof setInterval> | undefined;
 /** Call controls were in the page since the last meeting end. */
@@ -127,11 +146,19 @@ function ensureWidget(): Widget {
           librarySaveTimer = undefined;
           recorder.clear();
           participants = [];
+          if (shots.length > 0) void send({ type: 'screenshot-delete', ids: shots.map((shot) => shot.id) });
+          shots = [];
           clearTimeout(captionSaveTimer);
           captionSaveTimer = undefined;
           void send({ type: 'captions-clear' });
           widget?.setStatus('The recorded caption lines are deleted. New lines are recorded.');
           report();
+        },
+        onScreenshot: () => {
+          // Through the worker: the share can be in another frame of the tab.
+          void send<ScreenshotResponse>({ type: 'screenshot' }).then((response) => {
+            if (response && !response.ok) widget?.setStatus(response.error ?? 'No screenshot.', 'error');
+          });
         },
         onNewMeeting: () => {
           void send<NewMeetingResponse>({ type: 'new-meeting' }).then((response) => {
@@ -144,6 +171,8 @@ function ensureWidget(): Widget {
         },
         onPreviousDelete: () => {
           if (previousRecording) void send({ type: 'library-delete', ids: [transcriptId(captionModel(previousRecording))] });
+          const earlierShots = previousRecording?.screenshots ?? [];
+          if (earlierShots.length > 0) void send({ type: 'screenshot-delete', ids: earlierShots.map((shot) => shot.id) });
           previousRecording = null;
           void send({ type: 'captions-save', snapshot: null, previous: true });
           widget?.setStatus('The earlier recording is deleted.');
@@ -177,7 +206,7 @@ function report(): void {
   if (visible) {
     const current = ensureWidget();
     current.lockCopy(policy.clipboardDisabled);
-    current.setCaptions(captionsOn ? recorder.count : 0, recorder.isPaused, captionsOn && captionsLive, participants.length);
+    current.setCaptions(captionsOn ? recorder.count : 0, recorder.isPaused, captionsOn && captionsLive, participants.length, shots.length);
     current.setPrevious(captionsOn && previousRecording ? previousRecording.lines.length : 0);
     current.setCaptionsOff(captionsOn && captionsOffShown, turningOn);
     current.show();
@@ -370,11 +399,13 @@ function startNewMeeting(): void {
   captionsAbsentSince = 0;
   if (recorder.count === 0) return;
   if (!endHandled) saveToLibrary(true);
-  previousRecording = { ...recorder.snapshot(), participants };
+  previousRecording = { ...recorder.snapshot(), participants, screenshots: shots };
   void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
   endHandled = false;
   recorder.clear();
   participants = [];
+  shots = [];
+  lastShotSignature = null;
   recorder.setPaused(false);
   widget?.setStatus('A new meeting started. The earlier recording is kept until you save or delete it.');
 }
@@ -397,7 +428,7 @@ function newMeetingByUser(): NewMeetingResponse {
   if (saved) {
     saveToLibrary(true);
   } else {
-    previousRecording = { ...recorder.snapshot(), participants };
+    previousRecording = { ...recorder.snapshot(), participants, screenshots: shots };
     void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
   }
   // A meeting that the user ends is a meeting end: the download setting applies.
@@ -409,6 +440,8 @@ function newMeetingByUser(): NewMeetingResponse {
   endHandled = false;
   recorder.clear();
   participants = [];
+  shots = [];
+  lastShotSignature = null;
   recorder.setPaused(false);
   const result = { ok: true, lines, saved };
   widget?.setStatus(newMeetingText(result), 'good');
@@ -439,7 +472,12 @@ function scheduleCaptionScan(): void {
 
 /** The recording with its end state, so a page load keeps both. */
 function currentSnapshot(): CaptionSnapshot {
-  return { ...recorder.snapshot(), ...(participants.length > 0 ? { participants } : {}), ...(endHandled ? { ended: true } : {}) };
+  return {
+    ...recorder.snapshot(),
+    ...(participants.length > 0 ? { participants } : {}),
+    ...(shots.length > 0 ? { screenshots: shots } : {}),
+    ...(endHandled ? { ended: true } : {}),
+  };
 }
 
 function saveCaptionsNow(): void {
@@ -464,6 +502,7 @@ async function restoreCaptions(adopted: CaptionSnapshot | null): Promise<void> {
   if (Date.now() - saved.updatedAt > CAPTION_RESTORE_MAX_AGE_MS) return;
   recorder.restore(saved);
   participants = policy.participantsDisabled ? [] : sanitizeParticipants(saved.participants);
+  shots = sanitizeScreenshots(saved.screenshots).map(({ data: _data, ...shot }) => shot);
   endHandled = saved.ended === true;
   // The captions were not on the page since the last change: the gap counts toward a new meeting.
   captionsAbsentSince = saved.updatedAt;
@@ -490,6 +529,7 @@ function captionModel(snapshot?: CaptionSnapshot): Transcript {
   if (source.wasPaused) warnings.push('The recording was paused. The lines from the pause are not in the transcript.');
   if (source.hitLimit) warnings.push('The recording reached its line limit. Later lines are not in the transcript.');
   const people = policy.participantsDisabled ? [] : snapshot ? sanitizeParticipants(snapshot.participants) : participants;
+  const pictures = policy.screenshotsDisabled ? [] : withOffsets(snapshot ? sanitizeScreenshots(snapshot.screenshots) : shots, start);
   return withParticipants(buildTranscript(source.rows(), {
     meeting: {
       title: source.meetingTitle || readMeetingMeta(document).title,
@@ -501,11 +541,76 @@ function captionModel(snapshot?: CaptionSnapshot): Transcript {
     warnings,
     complete: !source.hitLimit,
     ...(start > 0 ? { recordingId: `rec-${start}` } : {}),
-  }), people);
+  }), people, pictures);
 }
 
-function withParticipants(model: Transcript, people: Participant[]): Transcript {
-  return people.length > 0 ? { ...model, participants: people } : model;
+function withParticipants(model: Transcript, people: Participant[], pictures: Screenshot[] = []): Transcript {
+  return {
+    ...model,
+    ...(people.length > 0 ? { participants: people } : {}),
+    ...(pictures.length > 0 ? { screenshots: pictures } : {}),
+  };
+}
+
+const AUTO_SHOT_TICK_MS = 2000;
+/** At most one automatic screenshot in this time. */
+const AUTO_SHOT_GAP_MS = 8000;
+/** Below this change between two checks, the shared content is still (not in a transition or a scroll). */
+const STILL_CHANGE = 0.02;
+
+/** Takes a screenshot of the shared content and stores it with the recording. */
+async function takeScreenshot(trigger: 'manual' | 'auto', found: FoundShare | null): Promise<ScreenshotResponse> {
+  if (policy.screenshotsDisabled) return { ok: false, error: 'Your organization has disabled screenshots.' };
+  if (!found) return { ok: false, error: 'No shared content is on the screen. When someone shares, select Screenshot again.' };
+  if (shots.length >= MAX_SCREENSHOTS) return { ok: false, error: `This recording has ${MAX_SCREENSHOTS} screenshots, the most that it keeps.` };
+  if (shooting) return { ok: false, error: 'The last screenshot is still being saved.' };
+  const frame = grabFrame(found.source);
+  if (!frame) return { ok: false, error: 'Teams did not give the picture of this share. Try again in a moment.' };
+  shooting = true;
+  try {
+    const takenAt = Date.now();
+    const id = newShotId(takenAt);
+    const saved = await send<{ ok: boolean }>({ type: 'screenshot-save', id, image: frame.image, takenAt });
+    if (!saved?.ok) return { ok: false, error: 'The screenshot was not saved. The browser storage can be full, or your organization disabled screenshots.' };
+    shots = [...shots, { id, takenAt, offsetMs: null, width: frame.width, height: frame.height, trigger, ...(found.sharer ? { sharer: found.sharer } : {}) }];
+    lastShotSignature = frameSignature(found.source);
+    if (trigger === 'auto') lastAutoShotAt = takenAt;
+    const what = trigger === 'auto' ? 'Automatic screenshot' : 'Screenshot';
+    const by = found.sharer ? ` of the content of ${found.sharer}` : '';
+    const note = recorder.count > 0 ? '' : ' It goes into the transcript of the caption recording: turn on live captions.';
+    widget?.setStatus(`${what} ${shots.length}${by} is saved.${note}`, 'good');
+    report();
+    if (recorder.count > 0) {
+      saveCaptionsNow();
+      scheduleLibrarySave();
+      scheduleLivePush();
+    }
+    return { ok: true, count: shots.length };
+  } finally {
+    shooting = false;
+  }
+}
+
+/**
+ * Automatic screenshots: when someone starts to share, and each time the
+ * shared content changes (a new slide, page, or window) and then stays still
+ * for one check, so a transition or a scroll is not taken.
+ */
+function autoScreenshotTick(): void {
+  if (!settings.autoScreenshots || policy.screenshotsDisabled || shooting || document.hidden && !captionsLive) return;
+  const found = findShare(document, false);
+  if (!found) {
+    lastTickSignature = null;
+    return;
+  }
+  const signature = frameSignature(found.source);
+  if (!signature || isBlank(signature)) return;
+  const still = lastTickSignature !== null && imageDifference(signature, lastTickSignature) < STILL_CHANGE;
+  lastTickSignature = signature;
+  if (!still) return;
+  if (lastShotSignature && imageDifference(signature, lastShotSignature) < AUTO_CHANGE) return;
+  if (Date.now() - lastAutoShotAt < AUTO_SHOT_GAP_MS) return;
+  void takeScreenshot('auto', found);
 }
 
 /**
@@ -666,7 +771,9 @@ async function runQuick(action: QuickAction, source?: () => Transcript): Promise
     // The bookmarks and notes from the side panel go into the file.
     const annotations = await loadAnnotations(transcriptId(model)).catch(() => undefined);
     const prepared = prepare(model, settings, policy, undefined, annotations);
-    const rendered = renderExport(prepared.transcript, format, settings);
+    // Word and Web page show the screenshots: their images load only for the file.
+    const withImages = action === 'download' && imageFormat(format) ? await withShotImages(prepared.transcript) : prepared.transcript;
+    const rendered = renderExport(withImages, format, settings);
     const suffix = model.capture.complete ? '' : ' The transcript is not complete.';
     const label = getExporter(format).label;
 
@@ -716,11 +823,18 @@ function requestPayload(): void {
 function onRequest(
   message: ContentRequest,
   _sender: chrome.runtime.MessageSender,
-  respond: (response: CaptureResponse | NewMeetingResponse | { ok: boolean }) => void,
+  respond: (response: CaptureResponse | NewMeetingResponse | ScreenshotResponse | { ok: boolean }) => void,
 ): boolean {
   if (message.type === 'rx-cancel') {
     abort?.abort();
     return false;
+  }
+  if (message.type === 'rx-screenshot') {
+    // Only a frame that shows shared content answers.
+    const found = findShare(document, true);
+    if (!found) return false;
+    void takeScreenshot('manual', found).then(respond);
+    return true;
   }
   if (message.type === 'rx-new-meeting') {
     // Each frame ends its own recording. Only a frame that had lines answers, so the answer has them.
@@ -779,6 +893,7 @@ async function init(adopted: CaptionSnapshot | null): Promise<void> {
     saveToLibrary();
   });
   if (isTop) meetingTimer = setInterval(checkMeeting, MEETING_CHECK_INTERVAL_MS);
+  setInterval(autoScreenshotTick, AUTO_SHOT_TICK_MS);
   pageObserver = new MutationObserver((records) => {
     if (!contextValid()) {
       shutDown();

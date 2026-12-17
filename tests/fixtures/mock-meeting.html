@@ -62,6 +62,43 @@
     document.querySelector('main').append(panel);
   }
 
+  // With share=1, Avery Stone shares slides: a canvas stream in a <video>, as a WebRTC share comes to the page.
+  // window.mockSlide(n) shows another slide.
+  if (params.get('share')) {
+    const slides = document.createElement('canvas');
+    slides.width = 1280;
+    slides.height = 720;
+    const draw = slides.getContext('2d');
+    let slide = 1;
+    const paint = () => {
+      draw.fillStyle = slide % 2 ? '#f4f6fb' : '#1f2a44';
+      draw.fillRect(0, 0, 1280, 720);
+      draw.fillStyle = slide % 2 ? '#1f2a44' : '#f4f6fb';
+      draw.font = 'bold 96px sans-serif';
+      draw.fillText(`Invented slide ${slide}`, 120, 300);
+      draw.fillRect(120, 380 + slide * 20, 400 + slide * 120, 60);
+    };
+    window.mockSlide = (n) => {
+      slide = n;
+      paint();
+    };
+    paint();
+    // Draw again so that the stream keeps sending frames.
+    setInterval(paint, 250);
+    const stage = document.createElement('div');
+    stage.setAttribute('aria-label', 'Avery Stone is sharing');
+    const video = document.createElement('video');
+    video.muted = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.style.width = '640px';
+    video.style.height = '360px';
+    video.srcObject = slides.captureStream(10);
+    stage.append(video);
+    document.querySelector('main').append(stage);
+    void video.play();
+  }
+
   function region() {
     const wrapper = document.createElement('div');
     wrapper.setAttribute('data-tid', 'closed-caption-renderer-wrapper');

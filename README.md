@@ -30,6 +30,7 @@ own key.
 - [Record the live captions of a meeting](#record-the-live-captions-of-a-meeting)
 - [The Conversation view](#the-conversation-view)
 - [Participants](#participants)
+- [Screenshots of shared content](#screenshots-of-shared-content)
 - [Bookmarks, action items, and notes](#bookmarks-action-items-and-notes)
 - [Saved meetings](#saved-meetings)
 - [Projects](#projects)
@@ -53,11 +54,12 @@ Version 0.5.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 152 tests pass. |
-| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, the participant list, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
+| Unit and DOM tests | 180 tests pass. |
+| Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, the participant list, screenshots of a shared screen, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
 | Participant list (People panel, attendance report) | Passes on mock pages only. Not yet tested on a live Teams meeting or recap. |
+| Screenshots of shared content | Pass with a mock share (a video stream) only. Not yet tested on a live Teams meeting. |
 | Recap transcript capture | Not tested on a live recap. The selectors of the built-in Stream adapter come from public reports. The heuristic adapter and your own custom selectors are the fallback. |
 | Ask AI | Passes against mock APIs that send the documented stream events. Not yet tested against the real Claude API or the real OpenAI API: use **Options > Ask AI > Test key** first. The OpenAI model list was read from the real models endpoint (December 2026). |
 
@@ -181,6 +183,7 @@ on the page.
 | **Copy now** | Shows when the browser refused a copy (for example, because the page lost focus). Select it to copy again. |
 | **Recording captions: N lines** | The live caption recorder is on, with the line count. **Paused: N lines** when you paused it. |
 | **Pause** / **Resume** | Stops and restarts the caption recorder. |
+| **Screenshot** | Takes a screenshot of the shared content. See [Screenshots of shared content](#screenshots-of-shared-content). |
 | **New meeting** | Ends this recording and saves it, then starts a new one with the next captions. See [Start a new meeting](#start-a-new-meeting). |
 | **Clear** | Deletes the recorded caption lines of this tab (and their saved copy). |
 | **Earlier meeting: N lines** with **Save** and **Delete** | The lines of an earlier meeting in the same tab. **Save** downloads them; **Delete** removes them. |
@@ -206,8 +209,9 @@ the popup. It follows the active tab. From top to bottom:
 | Section | What it has |
 | --- | --- |
 | Header | The meeting title, and the line count, speakers, duration, and source ("from the page", "from live captions", "from a file"). |
-| **Capture transcript**, **Search this page**, **Import file**, **New meeting** | Read the transcript of the tab, open a file, or end the recording of the tab and start empty for the next meeting. |
+| **Capture transcript**, **Search this page**, **Import file**, **Screenshot**, **New meeting** | Read the transcript of the tab, open a file, take a screenshot of the shared content, or end the recording of the tab and start empty for the next meeting. |
 | Status and warnings | What just happened, and what is missing from a capture. |
+| **Screenshots (N)** | The screenshots of shared content, and the switch for automatic screenshots. |
 | **Conversation** | Every line with its time and speaker, live during a meeting. Search, filters, bookmarks, notes, and the line menu of Ask AI. |
 | **Ask Claude** / **Ask ChatGPT** | Quick questions, the chat, and the sources (the title names the selected provider). |
 | **Saved meetings** | The meetings on this computer, sorted by project. |
@@ -216,7 +220,7 @@ the popup. It follows the active tab. From top to bottom:
 | **Speakers** | Include or leave out a speaker, rename speakers, see the talk time. |
 | **Privacy** | Remove email addresses and phone numbers, hide speaker names. |
 | **Preview** | The export as it will be saved. |
-| **Copy**, **Download**, **Save to library** | Export, or keep the transcript in Saved meetings. |
+| **Copy**, **Download**, **Save to library** | Export, or keep the transcript in Saved meetings. **Copy** and **Download** read the transcript of the tab again first, so the file has all the lines, as **Download** on the page control does. |
 | **Diagnostics** | A report for problems, and a link to the options. |
 
 ### 4. The options page
@@ -230,6 +234,7 @@ Toolbar icon > **Options**, or right-click the icon > **Options**. All settings,
 | --- | --- |
 | `Alt+Shift+Y` | Copy the transcript of the active tab in the default format. |
 | `Alt+Shift+D` | Download the transcript of the active tab in the default format. |
+| `Alt+Shift+S` | Take a screenshot of the shared content on the active tab. |
 
 Change them in `chrome://extensions/shortcuts`. (`Alt+Shift+C` is not used: Teams uses it to turn
 live captions on and off.)
@@ -437,6 +442,69 @@ the extension lists the speakers only, and the side panel tells you how to get t
 The reader of the People panel and the attendance report goes by the labels and roles that
 Teams gives screen readers. It is tested on mock pages; it is not yet tested on a live Teams
 meeting or recap.
+
+## Screenshots of shared content
+
+When someone shares a screen, a window, or a presentation in a meeting, the extension can take
+a screenshot of **only the shared content**: no Teams controls, no camera tiles, no other
+windows. Each screenshot goes into the transcript at its time.
+
+### Take a screenshot
+
+- **Screenshot** in the side panel, **Screenshot** on the page control, or `Alt+Shift+S`.
+- The status says **Screenshot 1 is saved**. The page control counts them:
+  **Recording captions: 42 lines, 6 people, 3 screenshots**.
+- With no share on the screen, the status says so, and nothing is saved.
+
+### Automatic screenshots
+
+Turn on **Take screenshots automatically when someone shares** in the **Screenshots** section
+of the side panel (or in **Options > Export**). It is off at first. The extension then takes
+one screenshot when a share starts, and a new one each time the shared content changes (a new
+slide, page, or window). It waits until the content is still, so a slide transition or a scroll
+is not taken, and takes at most one screenshot every 8 seconds. A recording keeps at most 300
+screenshots.
+
+Automatic screenshots take only an area that Teams marks as shared content. A screenshot by hand
+also takes the largest video on the screen when Teams does not mark the share.
+
+### See and delete them
+
+**Screenshots (N)** in the side panel shows a card for each one: the time in the meeting, the
+clock time, who shared, and whether it was by hand or automatic. Select a picture to see it
+larger. **Go to line** shows the line of the conversation at that time. **Delete** (then
+**Delete now**) deletes the picture.
+
+### In the exports
+
+| Format | Screenshots |
+| --- | --- |
+| **Web page (HTML, with screenshots)** | Each picture at its time, with a caption, in one file that opens in any browser and prints to PDF. |
+| **Word (DOCX)** | Each picture at its time, page wide, with a caption. |
+| Plain text, Markdown, compact and chunked AI text | A line at the place: `[Screenshot at 12:05, shared by Ana Ruiz]`. |
+| JSON | The time, size, and person of each screenshot, without the picture. |
+| WebVTT, SRT, CSV | Nothing. |
+
+Turn them off in the exports with **Screenshots** in the side panel's format options (or
+**Options > Export > Include screenshots of shared content**).
+
+### How it works, and privacy
+
+- Teams shows a share as a video. The extension copies one frame of that video in the page. It
+  needs no screen capture permission and no access to other tabs or windows.
+- The pictures are JPEG files of at most 1920 pixels on the longest side, in
+  `chrome.storage.local` of this profile. They are deleted with their meeting, and pictures that
+  no saved meeting uses are deleted after 2 days.
+- The privacy settings apply to the name of the person who shared (aliases, **Hide speaker
+  names**, redaction patterns). They do not apply to the pictures: a picture shows what the
+  share showed. Check the pictures before you send an export.
+- Screenshots never go to Ask AI.
+- An admin can turn screenshots off with the `screenshotsDisabled` policy.
+- Screenshots go with the recording of the live captions. Turn on live captions in the meeting.
+
+Screenshots are tested with a mock share (a video stream) in a mock meeting. They are not yet
+tested on a live Teams meeting: Teams can draw a share in a way that the extension cannot copy.
+Then the status says **Teams did not give the picture of this share**.
 
 ## Bookmarks, action items, and notes
 
@@ -747,7 +815,8 @@ the keyboard shortcuts use the **Default format** of the options (Markdown at fi
 | **SRT** | `.srt` | Subtitle tools and video editors. |
 | **JSON** | `.json` | Code and notebooks: the full model with speakers, times in milliseconds, and your notes. See [Use the JSON export in code](#use-the-json-export-in-code). |
 | **CSV** | `.csv` | Spreadsheets: index, start, end, start_ms, end_ms, speaker, text. UTF-8 with a byte order mark, so Excel reads names with accents. |
-| **Word (DOCX)** | `.docx` | Sharing a document: the same sections as the Markdown export. |
+| **Word (DOCX)** | `.docx` | Sharing a document: the same sections as the Markdown export, with the screenshots. |
+| **Web page (HTML, with screenshots)** | `.html` | Sharing or printing: one file with the header, participants, notes, and transcript, and each screenshot at its time. Opens in any browser; print it to PDF. |
 
 An example in plain text:
 
@@ -848,6 +917,8 @@ them, and those controls are off.
 | Include timestamps | On | See [Format options](#format-options). |
 | Include the header | On | See [Format options](#format-options). |
 | Include the participant list | On | See [Participants](#participants). |
+| Include screenshots of shared content | On | See [Screenshots of shared content](#screenshots-of-shared-content). |
+| Take screenshots automatically when someone shares | Off | See [Automatic screenshots](#automatic-screenshots). |
 | Join consecutive lines of one speaker | On | See [Format options](#format-options). |
 | Chunk size (tokens) | 6000 | The size of each part of **Chunked AI text**. One token is about 4 characters. |
 | Chunk overlap (tokens) | 200 | How much of the end of a part repeats at the start of the next, so no idea is cut in two. |
@@ -993,6 +1064,7 @@ print(talk_ms.sort_values(ascending=False) / 60000)  # minutes
   settings apply first. The API keys are in `chrome.storage.local` of this profile, or, with
   **Keep the keys after the browser closes** off, in `chrome.storage.session` until the browser
   closes.
+- **Screenshots** of shared content are JPEG pictures in `chrome.storage.local`, deleted with their meeting. The privacy settings do not change the pictures, and they never go to Ask AI.
 - **Settings** stay in `chrome.storage.local`. They do not sync to an account.
 - **Per-tab data:** the last capture of each tab and its recorded captions stay in
   `chrome.storage.session`. Chrome deletes them when the browser closes; the extension deletes
@@ -1159,6 +1231,7 @@ transcripts.
   each question.
 - During a live meeting, a cited line that the captions changed later can show different text
   than the answer quotes.
+- Screenshots copy the video of the share in the page. They are not verified on a live meeting, and a share that Teams draws in a protected way cannot be copied.
 - Not built yet: Microsoft Graph mode, a Chrome Web Store or Edge Add-ons release.
 
 ## License

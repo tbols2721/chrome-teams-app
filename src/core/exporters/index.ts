@@ -1,5 +1,6 @@
 import { renderSrt, renderVtt } from './captions';
 import { renderCsv, renderDocx, renderJson } from './data';
+import { renderHtml } from './html';
 import { renderChunks, renderCompact, renderMarkdown, renderText } from './text';
 import type { Exporter, FormatId } from './types';
 
@@ -22,6 +23,7 @@ export const EXPORTERS: readonly Exporter[] = [
     binary: true,
     render: renderDocx,
   },
+  { id: 'html', label: 'Web page (HTML, with screenshots)', extension: 'html', mime: 'text/html', binary: false, render: renderHtml },
 ];
 
 export const FORMAT_IDS: readonly FormatId[] = EXPORTERS.map((exporter) => exporter.id);

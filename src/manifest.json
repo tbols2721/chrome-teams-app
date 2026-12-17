@@ -62,6 +62,10 @@
     "download-transcript": {
       "suggested_key": { "default": "Alt+Shift+D" },
       "description": "Download the transcript in the default format"
+    },
+    "take-screenshot": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Take a screenshot of the shared content"
     }
   }
 }
