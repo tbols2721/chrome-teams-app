@@ -1,6 +1,7 @@
 // The side panel: the conversation, Ask AI, saved meetings and projects,
 // preview, filters, speaker aliases, export, file import, diagnostics.
 
+import { quickQuestions } from '../core/questions';
 import { EXPORTERS, getExporter, type FormatId } from '../core/exporters';
 import { renderText } from '../core/exporters/text';
 import { buildTranscript, isTranscript, type Transcript } from '../core/model';
@@ -139,6 +140,7 @@ const conversation = new ConversationView({
 const aiNotice = el('div', { class: 'warn', hidden: true });
 const chat = new ChatView({
   context: () => askContext(),
+  questions: () => (policy.aiDisabled ? [] : quickQuestions(policy.quickQuestions, settings.quickQuestions, currentProject()?.questions)),
   confirmSend: () => confirmAiNotice(),
   revealLine: (key) => {
     conversationSection.open = true;
@@ -498,6 +500,8 @@ async function renderLibrary(): Promise<void> {
   const [entries, loadedProjects] = await Promise.all([loadIndex(), loadProjects()]);
   libraryIndex = entries;
   projects = loadedProjects;
+  // The project's quick questions follow its edits in Options and a move to another project.
+  chat.renderQuick();
   clear(libraryList);
   const on = libraryOn(settings, policy);
   libraryNote.textContent = on
@@ -662,6 +666,7 @@ async function refreshAi(): Promise<void> {
   aiReady = availability.ready;
   aiTitle.textContent = settings.aiEnabled ? `Ask ${PROVIDERS[settings.aiProvider].name}` : 'Ask AI';
   chat.setAvailability(availability);
+  chat.renderQuick();
   aiSection.hidden = policy.aiDisabled;
   conversation.setAsk(aiOn(settings, policy), availability.ready ? '' : availability.message);
 }

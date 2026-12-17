@@ -54,7 +54,7 @@ Version 0.5.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 183 tests pass. |
+| Unit and DOM tests | 196 tests pass. |
 | Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, the participant list, screenshots of a shared screen, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
@@ -602,6 +602,8 @@ Projects sort your saved meetings, for example one project for each client or ea
    - the people and their roles ("Casey Moss is their buyer; Dana Wu is their CTO");
    - terms, product names, and abbreviations ("KPI means key performance indicator");
    - how you want answers ("always list owners and dates").
+4. Optional: add **Quick questions for** the project: buttons for the questions that you ask
+   in every meeting of this client. See [Your own quick questions](#your-own-quick-questions).
 
 Rename a project by changing its name field. **Delete project** (select it twice) deletes the
 project; its meetings stay, with no project.
@@ -714,6 +716,23 @@ The buttons above the chat ask the common questions in one click:
 | **Open questions** | Lists the questions that nobody answered, and the topics that stay open. |
 | **What did I miss? (10 min)** | Sums up the last 10 minutes: who said what, and anything that seems to need your answer. Use it when you come back to a meeting. |
 | **Draft a follow-up email** | Writes a short email to the participants: thanks, decisions, action items with owners, next steps. Ready to paste. |
+
+### Your own quick questions
+
+Add the questions that you ask in every meeting as buttons of their own. They show after the
+built-in buttons.
+
+- **For all meetings:** **Options > Ask AI > Your quick questions**. Type the button text (for
+  example **Risks**) and the question ("What risks did the client raise, and who owns each
+  one?"), then select **Add question**.
+- **For one project:** **Options > Projects**, open **Quick questions for** the project, and add
+  them there. They show only when a meeting of that project is open, with a dashed border.
+- **Up**, **Down**, and **Remove** change the order and remove a question. A change to a
+  question saves when you leave its field. At most 12 questions in each list.
+- The chat shows the button text; the AI gets the question. Hold the pointer over a button to
+  see its question.
+- Your organization can add questions for everyone (the `quickQuestions` policy). They come
+  first, and **Options** lists them.
 
 ### Ask about one line
 
@@ -984,7 +1003,7 @@ them, and those controls are off.
 | Setting | What it does |
 | --- | --- |
 | New meetings go to | The active project. |
-| Each project: name, background, **Delete project** | See [Projects](#projects). |
+| Each project: name, background, **Quick questions for** the project, **Delete project** | See [Projects](#projects). |
 | **Add project** | Creates a project. |
 
 ### Ask AI
@@ -1001,6 +1020,7 @@ them, and those controls are off.
 | Effort | Low | |
 | Let the AI search the web | On | For **Research**, **Verify**, and **Cite**. |
 | Show the Ask AI notice again | (button) | |
+| Your quick questions | None | Your own buttons in Ask AI. See [Your own quick questions](#your-own-quick-questions). |
 
 ### Alerts
 

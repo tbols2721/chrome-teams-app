@@ -3,6 +3,7 @@
 // line in the conversation; a web source opens the page in a new tab. Each
 // meeting has its own chat, kept in chrome.storage.local next to its notes.
 
+import type { QuickQuestion } from '../core/questions';
 import {
   answerText,
   costText,
@@ -50,6 +51,8 @@ export interface AskContext {
 export interface ChatDeps {
   /** Null when no question can go now; the reason is in the availability. */
   context(): AskContext | null;
+  /** The user's own quick questions for the meeting that shows (organization, all meetings, project). */
+  questions(): QuickQuestion[];
   /** Asks the user to accept the notice the first time. */
   confirmSend(): Promise<boolean>;
   revealLine(key: string): void;
@@ -111,9 +114,11 @@ export class ChatView {
   private running: { id: string; controller: AbortController } | null = null;
   private availability: Availability = { ready: false, message: '' };
   private loadToken = 0;
+  private quickKey = '';
 
   constructor(private readonly deps: ChatDeps) {
     this.blocked = el('div', { class: 'box', hidden: true });
+    // The built-in questions; the panel adds the user's own with renderQuick() when it knows the settings.
     this.quick = el(
       'div',
       { class: 'row quick' },
@@ -251,6 +256,36 @@ export class ChatView {
     }
     this.input.value = '';
     await this.ask(question);
+  }
+
+  /** The quick row: the built-in questions, then the user's own. Call it when the settings or the project change. */
+  renderQuick(): void {
+    const buttons = QUICK_ACTIONS.map((item) => el('button', { text: item.label, on: { click: () => void this.askQuick(item.id) } }));
+    const scopes = { policy: 'from your organization', all: 'your question', project: 'your question for this project' };
+    for (const question of this.deps.questions()) {
+      buttons.push(
+        el('button', {
+          class: `custom ${question.scope}`,
+          text: question.label,
+          title: `${question.prompt}\n(${scopes[question.scope]})`,
+          on: { click: () => void this.askCustom(question) },
+        }),
+      );
+    }
+    const key = buttons.map((button) => `${button.className}|${button.textContent}|${button.title}`).join('\n');
+    if (key === this.quickKey) return;
+    this.quickKey = key;
+    clear(this.quick);
+    this.quick.append(...buttons);
+    this.renderControls();
+  }
+
+  private async askCustom(question: QuickQuestion): Promise<void> {
+    if (!this.deps.context()) {
+      if (!this.availability.ready) this.status.textContent = this.availability.message;
+      return;
+    }
+    await this.ask(question.prompt, question.label);
   }
 
   private async askQuick(action: QuickAction): Promise<void> {

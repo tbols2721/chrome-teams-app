@@ -1,6 +1,7 @@
 // The saved-meeting library, bookmarks, notes, and keyword alerts.
 // Pure functions: the storage code is in shared/library.ts.
 
+import { sanitizeQuestions, type CustomQuestion } from './questions';
 import { speakerName, type CaptureMethod, type Segment, type Transcript } from './model';
 import { formatShort } from './time';
 
@@ -67,6 +68,8 @@ export interface Project {
   /** Background that Ask Claude gets with each question about a meeting of this project. */
   context: string;
   createdAt: number;
+  /** Quick questions for the meetings of this project. */
+  questions?: CustomQuestion[];
 }
 
 export const PROJECTS_KEY = 'library:projects';
@@ -91,6 +94,7 @@ export function sanitizeProjects(value: unknown): Project[] {
       name,
       context: typeof record.context === 'string' ? record.context.slice(0, MAX_PROJECT_CONTEXT) : '',
       createdAt: typeof record.createdAt === 'number' ? record.createdAt : 0,
+      ...(Array.isArray(record.questions) ? { questions: sanitizeQuestions(record.questions) } : {}),
     });
   }
   return projects.sort((a, b) => a.name.localeCompare(b.name));

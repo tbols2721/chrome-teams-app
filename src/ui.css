@@ -190,3 +190,8 @@ dialog.shot-dialog { max-width: min(96vw, 1400px); padding: 10px; border: 1px so
 dialog.shot-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
 dialog.shot-dialog img { display: block; max-width: 100%; max-height: 80vh; margin: 0 auto 8px; border-radius: 4px; }
 .row.spread { justify-content: space-between; align-items: center; }
+
+/* The user's own quick questions: the same buttons, marked with the accent color. */
+.quick button.custom { border-color: var(--accent); }
+.quick button.custom.project { border-style: dashed; }
+.questions .question textarea, .questions > .stack textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }

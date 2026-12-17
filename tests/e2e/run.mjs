@@ -602,9 +602,21 @@ try {
   assert.ok(modelOptions[0].startsWith('GPT-6.2 Sol'), 'the recommended model comes first');
   assert.ok(modelOptions.includes('GPT-7 Sol'), 'a new model of the account shows');
   assert.ok(!modelOptions.some((text) => /whisper/i.test(text)), 'models that do not answer questions are left out');
+  // Quick questions: one for all meetings, and one for the Northwind project.
+  await aiOptions.getByLabel('New button text (all meetings)').fill('Risks');
+  await aiOptions.getByLabel('New question (all meetings)').fill('What risks were raised, and who owns each one?');
+  await aiOptions.getByRole('button', { name: 'Add question' }).click();
+  await poll(() => local('settings'), (value) => value?.quickQuestions?.[0]?.label === 'Risks', 'the quick question is saved');
+  await aiOptions.locator('summary', { hasText: 'Quick questions for Northwind' }).click();
+  await aiOptions.getByLabel('New button text (Northwind)').fill('KPIs');
+  await aiOptions.getByLabel('New question (Northwind)').fill('Which KPIs did Northwind mention?');
+  await aiOptions.locator('details[open]').getByRole('button', { name: 'Add question' }).click();
+  await poll(() => local('library:projects'), (value) => value?.[0]?.questions?.[0]?.label === 'KPIs', 'the project question is saved');
+  await aiOptions.locator('summary', { hasText: 'Quick questions for Northwind (1)' }).waitFor();
+  assert.equal(await aiOptions.locator('details[open]').count() >= 1, true, 'the list stays open after the save');
   await aiOptions.screenshot({ path: path.join(shots, '14-options-ask-ai.png'), fullPage: true });
   await aiOptions.close();
-  step('the options select ChatGPT and refresh the model list from the account');
+  step('the options select ChatGPT, refresh the model list from the account, and add quick questions for all meetings and for a project');
 
   await aiPanel.reload();
   await aiPanel.getByText(/^Saved meetings \(2\)$/).click();
@@ -636,12 +648,20 @@ try {
   await aiPanel.locator('.chat .answer').nth(2).locator('.cite').click();
   await aiPanel.locator('.conversation .line.flash').waitFor();
   await aiPanel.screenshot({ path: path.join(shots, '15-ask-chatgpt.png'), fullPage: true });
+  // The quick questions: the panel shows them for a meeting of the project, and one sends its question.
+  await aiPanel.getByRole('button', { name: 'Risks', exact: true }).waitFor();
+  await aiPanel.getByRole('button', { name: 'KPIs', exact: true }).click();
+  await poll(() => openaiRequests.length, (count) => count === 2, 'the project question goes to OpenAI');
+  const kpiInput = openaiRequests[1].body.input;
+  assert.equal(kpiInput[kpiInput.length - 1].content, 'Which KPIs did Northwind mention?');
+  await aiPanel.locator('.chat .question', { hasText: 'KPIs' }).waitFor();
+  await aiPanel.locator('.chat .answer').nth(3).locator('.cite').waitFor();
   // The panel notices when the ChatGPT key is removed or added in Options, without a reload.
   await worker.evaluate(() => chrome.storage.local.remove('ai:key:openai'));
   await aiPanel.getByText('Add your OpenAI API key in Options > Ask AI.').first().waitFor();
   await worker.evaluate(() => chrome.storage.local.set({ 'ai:key:openai': 'sk-test-e2e-openai' }));
   await poll(() => aiPanel.getByText('Add your OpenAI API key in Options > Ask AI.').count(), (count) => count === 0, 'the panel sees the key again');
-  step('with ChatGPT selected, the panel asks OpenAI after its notice; a line number becomes a source that goes to the line; the panel follows the key in Options');
+  step('with ChatGPT selected, the panel asks OpenAI after its notice; a line number becomes a source that goes to the line; quick questions of the user and the project send their question; the panel follows the key in Options');
 
   // Delete the meeting: its chat goes with it.
   await aiPanel.locator('.library .saved').getByRole('button', { name: 'Delete' }).click();

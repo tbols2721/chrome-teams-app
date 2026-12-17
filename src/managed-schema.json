@@ -75,6 +75,18 @@
       "description": "The extension takes no screenshots of the content that people share in a meeting, by hand or automatically.",
       "type": "boolean"
     },
+    "quickQuestions": {
+      "title": "Quick questions for Ask AI",
+      "description": "Buttons that every user gets in Ask AI, before their own. Each has a label (the button text, up to 40 characters) and a prompt (the question, up to 2000 characters). At most 12.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "prompt": { "type": "string" }
+        }
+      }
+    },
     "aiProviders": {
       "title": "Permitted Ask AI providers",
       "description": "The AI providers that the user can select: \"anthropic\" (Claude) and \"openai\" (ChatGPT). Empty or not set: both.",

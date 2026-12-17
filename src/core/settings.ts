@@ -3,6 +3,7 @@
 
 import { FORMAT_IDS, isFormatId, type FormatId } from './exporters';
 import { AI_PROVIDERS, isModelId, PROVIDERS, type AiProvider } from './models';
+import { sanitizeQuestions, type CustomQuestion } from './questions';
 
 export interface CustomSelectors {
   row: string;
@@ -60,6 +61,8 @@ export interface Settings {
   /** The OpenAI model. */
   openaiModel: string;
   aiEffort: AiEffort;
+  /** The user's own quick questions for all meetings (Ask AI). */
+  quickQuestions: CustomQuestion[];
   /** Claude can search the web for "research", "verify", and "cite". */
   aiWebSearch: boolean;
   /** The user accepted the notice that the meeting text goes to Anthropic. */
@@ -103,6 +106,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiModel: PROVIDERS.anthropic.defaultModel,
   openaiModel: PROVIDERS.openai.defaultModel,
   aiEffort: 'low',
+  quickQuestions: [],
   aiWebSearch: true,
   aiNoticeAccepted: false,
   aiRememberKey: true,
@@ -131,6 +135,8 @@ export interface Policy {
   screenshotsDisabled: boolean;
   /** The providers that the user can select. Empty: all. */
   aiProviders: AiProvider[];
+  /** Quick questions of the organization: every user has them, before their own. */
+  quickQuestions: CustomQuestion[];
   noticeText: string;
 }
 
@@ -149,6 +155,7 @@ export const DEFAULT_POLICY: Policy = {
   participantsDisabled: false,
   screenshotsDisabled: false,
   aiProviders: [],
+  quickQuestions: [],
   noticeText: '',
 };
 
@@ -235,6 +242,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     aiModel: isModelId(source.aiModel) && source.aiModel.startsWith('claude-') ? source.aiModel : DEFAULT_SETTINGS.aiModel,
     openaiModel: isModelId(source.openaiModel) ? source.openaiModel : DEFAULT_SETTINGS.openaiModel,
     aiEffort: (AI_EFFORTS as readonly unknown[]).includes(source.aiEffort) ? (source.aiEffort as AiEffort) : DEFAULT_SETTINGS.aiEffort,
+    quickQuestions: sanitizeQuestions(source.quickQuestions),
     aiWebSearch: bool(source.aiWebSearch, DEFAULT_SETTINGS.aiWebSearch),
     aiNoticeAccepted: bool(source.aiNoticeAccepted, DEFAULT_SETTINGS.aiNoticeAccepted),
     aiRememberKey: bool(source.aiRememberKey, DEFAULT_SETTINGS.aiRememberKey),
@@ -266,6 +274,7 @@ export function sanitizePolicy(raw: unknown): Policy {
     aiProviders: Array.isArray(source.aiProviders)
       ? AI_PROVIDERS.filter((provider) => (source.aiProviders as unknown[]).includes(provider))
       : [],
+    quickQuestions: sanitizeQuestions(source.quickQuestions),
     noticeText: typeof source.noticeText === 'string' ? source.noticeText.slice(0, 1000) : '',
   };
   if (policy.allowedFormats && policy.allowedFormats.length === 0) policy.exportDisabled = true;

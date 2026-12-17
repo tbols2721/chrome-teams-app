@@ -1,5 +1,6 @@
 // The options page.
 
+import { MAX_QUESTION_LABEL, MAX_QUESTION_PROMPT, MAX_QUESTIONS, moveQuestion, newQuestionId, type CustomQuestion } from '../core/questions';
 import { EXPORTERS, type FormatId } from '../core/exporters';
 import { MAX_PROJECT_CONTEXT, PROJECTS_KEY, type Project } from '../core/library';
 import { AI_EFFORTS, allowedFormats, DEFAULT_SETTINGS, providerAllowed, type Policy, type Settings } from '../core/settings';
@@ -125,6 +126,103 @@ function selectorsEditor(): HTMLElement {
   );
 }
 
+// --- Quick questions ----------------------------------------------------------------
+
+/**
+ * An editor of quick questions: a label and a question for each button, with
+ * Up, Down, and Remove. onChange gets the whole list after each change.
+ */
+function questionsEditor(initial: CustomQuestion[], onChange: (list: CustomQuestion[]) => void, name: string): HTMLElement {
+  let list = [...initial];
+  const box = el('div', { class: 'stack questions' });
+  const commit = (next: CustomQuestion[], redraw: boolean): void => {
+    list = next;
+    onChange(list);
+    if (redraw) render();
+  };
+  const render = (): void => {
+    clear(box);
+    list.forEach((question, index) => {
+      const label = el('input', {
+        type: 'text',
+        value: question.label,
+        placeholder: 'Button text',
+        attrs: { maxlength: String(MAX_QUESTION_LABEL), 'aria-label': `Button text of question ${index + 1} (${name})` },
+      });
+      const prompt = el('textarea', {
+        value: question.prompt,
+        placeholder: 'The question',
+        attrs: { maxlength: String(MAX_QUESTION_PROMPT), rows: '2', 'aria-label': `Question ${index + 1} (${name})` },
+      });
+      const update = (): void => {
+        const text = prompt.value.trim();
+        if (!text) return;
+        commit(list.map((item, at) => (at === index ? { ...item, label: label.value.trim() || text.slice(0, MAX_QUESTION_LABEL), prompt: text } : item)), false);
+      };
+      label.addEventListener('change', update);
+      prompt.addEventListener('change', update);
+      const button = (text: string, aria: string, run: () => void, disabled = false): HTMLButtonElement =>
+        el('button', { text, disabled, attrs: { 'aria-label': aria }, on: { click: run } });
+      box.append(
+        el('div', { class: 'box stack question' }, [
+          label,
+          prompt,
+          el('div', { class: 'row' }, [
+            button('Up', `Move question ${index + 1} up`, () => commit(moveQuestion(list, index, -1), true), index === 0),
+            button('Down', `Move question ${index + 1} down`, () => commit(moveQuestion(list, index, 1), true), index === list.length - 1),
+            button('Remove', `Remove question ${index + 1}`, () => commit(list.filter((_, at) => at !== index), true)),
+          ]),
+        ]),
+      );
+    });
+    if (list.length >= MAX_QUESTIONS) {
+      box.append(el('p', { class: 'quiet small', text: `${MAX_QUESTIONS} questions is the most.` }));
+      return;
+    }
+    const newLabel = el('input', {
+      type: 'text',
+      placeholder: 'Button text, for example "Risks"',
+      attrs: { maxlength: String(MAX_QUESTION_LABEL), 'aria-label': `New button text (${name})` },
+    });
+    const newPrompt = el('textarea', {
+      placeholder: 'The question, for example "What risks did the client raise, and who owns each one?"',
+      attrs: { maxlength: String(MAX_QUESTION_PROMPT), rows: '2', 'aria-label': `New question (${name})` },
+    });
+    const add = (): void => {
+      const text = newPrompt.value.trim();
+      if (!text) {
+        newPrompt.focus();
+        return;
+      }
+      commit([...list, { id: newQuestionId(), label: newLabel.value.trim() || text.slice(0, MAX_QUESTION_LABEL), prompt: text }], true);
+    };
+    box.append(el('div', { class: 'stack' }, [newLabel, newPrompt, el('div', { class: 'row' }, [el('button', { text: 'Add question', on: { click: add } })])]));
+  };
+  render();
+  return box;
+}
+
+/** The user's quick questions for all meetings, and the organization's (read only). */
+function quickQuestionsSection(policy: Policy): HTMLElement {
+  const parts: Array<HTMLElement | null> = [
+    el('h3', { text: 'Your quick questions' }),
+    el('p', {
+      class: 'quiet',
+      text: 'Buttons next to Summarize and Action items in the side panel. Each sends its question about the meeting. Each project can add its own, under Projects.',
+    }),
+  ];
+  if (policy.quickQuestions.length > 0) {
+    parts.push(
+      el('div', { class: 'box stack' }, [
+        el('p', { class: 'quiet small', text: 'From your organization:' }),
+        el('ul', {}, policy.quickQuestions.map((question) => el('li', { text: `${question.label}: ${question.prompt}` }))),
+      ]),
+    );
+  }
+  parts.push(questionsEditor(settings.quickQuestions, (list) => void save({ quickQuestions: list }), 'all meetings'));
+  return el('div', { class: 'stack' }, parts);
+}
+
 // --- Projects ---------------------------------------------------------------------
 
 function newProjectId(): string {
@@ -134,6 +232,8 @@ function newProjectId(): string {
 /** The projects of this browser profile, the active project, and the background for Ask AI. */
 async function projectsEditor(): Promise<HTMLElement> {
   const box = el('div', { class: 'stack' });
+  // The list draws again after each save: the open question lists stay open.
+  const openQuestions = new Set<string>();
   const render = async (): Promise<void> => {
     const projects = await loadProjects();
     clear(box);
@@ -146,13 +246,15 @@ async function projectsEditor(): Promise<HTMLElement> {
 
     for (const project of projects) {
       const name = el('input', { type: 'text', value: project.name, attrs: { maxlength: '100', 'aria-label': `Name of ${project.name}` } });
+      // The newest questions: the name, the background, and the questions save together.
+      let questionsNow = project.questions ?? [];
       const context = el('textarea', {
         value: project.context,
         placeholder: 'Optional background for Ask AI: the client, the people and their roles, terms and abbreviations.',
         attrs: { maxlength: String(MAX_PROJECT_CONTEXT), 'aria-label': `Background for ${project.name}` },
       });
       const store = (): void => {
-        const next: Project = { ...project, name: name.value.trim() || project.name, context: context.value };
+        const next: Project = { ...project, name: name.value.trim() || project.name, context: context.value, questions: questionsNow };
         void send({ type: 'project-save', project: next }).then(() => (saved.textContent = 'Saved.'));
       };
       name.addEventListener('change', store);
@@ -168,7 +270,27 @@ async function projectsEditor(): Promise<HTMLElement> {
         }
         void send({ type: 'project-delete', id: project.id });
       });
-      box.append(el('div', { class: 'box stack project' }, [name, context, el('div', { class: 'row' }, [remove])]));
+      const questions = questionsEditor(
+        questionsNow,
+        (list) => {
+          questionsNow = list;
+          store();
+        },
+        project.name,
+      );
+      box.append(
+        el('div', { class: 'box stack project' }, [
+          name,
+          context,
+          (() => {
+            const details = el('details', {}, [el('summary', { text: `Quick questions for ${project.name} (${project.questions?.length ?? 0})` }), questions]);
+            details.open = openQuestions.has(project.id);
+            details.addEventListener('toggle', () => (details.open ? openQuestions.add(project.id) : openQuestions.delete(project.id)));
+            return details;
+          })(),
+          el('div', { class: 'row' }, [remove]),
+        ]),
+      );
     }
 
     const newName = el('input', { type: 'text', placeholder: 'Project or client name', attrs: { maxlength: '100', 'aria-label': 'New project name' } });
@@ -520,6 +642,7 @@ async function main(): Promise<void> {
 
     el('h2', { text: 'Ask AI' }),
     await aiEditor(policy),
+    ...(policy.aiDisabled ? [] : [quickQuestionsSection(policy)]),
 
     el('h2', { text: 'Alerts' }),
     field(

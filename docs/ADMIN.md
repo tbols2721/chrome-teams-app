@@ -70,6 +70,7 @@ Chrome gives the policy to the extension through `chrome.storage.managed`. The s
 | `aiWebSearchDisabled` | boolean | Ask AI cannot search the web. |
 | `participantsDisabled` | boolean | The extension does not read the People panel or the attendance report, and exports no participant list. |
 | `screenshotsDisabled` | boolean | The extension takes no screenshots of shared content (by hand or automatic), and exports none. |
+| `quickQuestions` | array of `{ "label": text, "prompt": text }` | Quick questions that every user gets in Ask AI, before their own: `label` is the button text (up to 40 characters), `prompt` is the question (up to 2000). At most 12. Users cannot change or remove them. |
 | `aiProviders` | array of `"anthropic"`, `"openai"` | The providers that the user can select. Not set or empty: both. For example `["anthropic"]` permits only Claude. A provider that is not permitted is disabled in the options, and the side panel does not send to it. |
 | `noticeText` | text | Replaces the notice that the user accepts before the first export. |
 
