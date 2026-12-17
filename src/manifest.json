@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Recap Export",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Export Microsoft Teams meeting transcripts to text, Markdown, WebVTT, SRT, JSON, CSV, and Word. All processing is local.",
   "minimum_chrome_version": "116",
   "icons": {
