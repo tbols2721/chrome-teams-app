@@ -572,7 +572,8 @@ try {
   const documentBlock = sent.body.messages[0].content[0];
   assert.equal(documentBlock.type, 'document');
   assert.equal(documentBlock.source.content.length, 4);
-  assert.match(sent.body.messages[0].content[1].text, /^Fact-check this statement/);
+  assert.match(sent.body.messages[0].content[1].text, /^About this meeting:/);
+  assert.match(sent.body.messages[0].content[2].text, /^Fact-check this statement/);
   assert.ok(!JSON.stringify(sent.body).includes('@example.com'), 'the redaction applies before the text goes');
   // The citation goes to the line.
   await aiPanel.locator('.chat .answer .cite').first().click();
@@ -635,7 +636,12 @@ try {
   await aiPanel.locator('.chat .answer').nth(2).locator('.cite').click();
   await aiPanel.locator('.conversation .line.flash').waitFor();
   await aiPanel.screenshot({ path: path.join(shots, '15-ask-chatgpt.png'), fullPage: true });
-  step('with ChatGPT selected, the panel asks OpenAI after its notice; a line number becomes a source that goes to the line');
+  // The panel notices when the ChatGPT key is removed or added in Options, without a reload.
+  await worker.evaluate(() => chrome.storage.local.remove('ai:key:openai'));
+  await aiPanel.getByText('Add your OpenAI API key in Options > Ask AI.').first().waitFor();
+  await worker.evaluate(() => chrome.storage.local.set({ 'ai:key:openai': 'sk-test-e2e-openai' }));
+  await poll(() => aiPanel.getByText('Add your OpenAI API key in Options > Ask AI.').count(), (count) => count === 0, 'the panel sees the key again');
+  step('with ChatGPT selected, the panel asks OpenAI after its notice; a line number becomes a source that goes to the line; the panel follows the key in Options');
 
   // Delete the meeting: its chat goes with it.
   await aiPanel.locator('.library .saved').getByRole('button', { name: 'Delete' }).click();
@@ -718,6 +724,8 @@ try {
   assert.equal(await sharePanel.locator('.shot').count(), 2, 'a slide that does not change gives no other screenshot');
   assert.match(await sharePanel.locator('.shot').nth(1).innerText(), /automatic/);
   const shotIndex = await local('shots:index');
+  // The saved meeting lists its screenshots in the library index, so the clean-up does not read the transcripts.
+  await poll(() => local('library:index'), (value) => value?.some((entry) => entry.shots?.length === 2), 'the saved meeting lists its 2 screenshots', 250);
   assert.equal(Object.keys(shotIndex).length >= 2, true, 'the images are stored');
   // The larger view.
   await sharePanel.locator('.shot-thumb').first().click();

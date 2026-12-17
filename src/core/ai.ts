@@ -149,11 +149,20 @@ export interface AskInput {
   webSearch: boolean;
 }
 
+/** Lines in each document of the transcript. The documents before the last ones do not change, so they stay in the cache. */
+export const CHUNK_LINES = 200;
+/** During a live recording, the captions can still change these last lines. */
+export const LIVE_MARGIN_LINES = 20;
+
 export interface TranscriptDocument {
-  /** One line for each content block. */
+  /** One line for each content block, for all the documents. */
   blocks: string[];
   /** The segment key of each block. */
   keys: string[];
+  /** The first block of each document. The citations give the document and the block in it. */
+  starts: number[];
+  /** How many documents, from the first, can no longer change: the cache breakpoints go on the last ones. */
+  frozen: number;
 }
 
 export function transcriptDocument(transcript: Transcript): TranscriptDocument {
@@ -164,7 +173,19 @@ export function transcriptDocument(transcript: Transcript): TranscriptDocument {
     blocks.push(`[${time}] ${speakerName(transcript, segment.speaker)}: ${segment.text}`);
     keys.push(segmentKey(segment));
   }
-  return { blocks, keys };
+  const starts: number[] = [];
+  for (let start = 0; start < Math.max(blocks.length, 1); start += CHUNK_LINES) starts.push(start);
+  // A recap or a file does not change. A caption recording can still grow, and its last lines can change.
+  const live = transcript.capture.method === 'captions';
+  const stable = live ? Math.max(0, blocks.length - LIVE_MARGIN_LINES) : blocks.length;
+  const frozen = starts.filter((start) => Math.min(start + CHUNK_LINES, blocks.length) <= stable && blocks.length > 0).length;
+  return { blocks, keys, starts, frozen };
+}
+
+/** The global block index of a citation: the document and the block in it. */
+export function blockIndex(document: TranscriptDocument, documentIndex: number, blockInDocument: number): number {
+  const start = document.starts[documentIndex];
+  return start === undefined ? -1 : start + blockInDocument;
 }
 
 export function aboutMeeting(transcript: Transcript): string {
@@ -188,8 +209,13 @@ export function notesText(transcript: Transcript): string {
 }
 
 /**
- * The request. The order keeps the cache: the fixed system prompt, the
- * project, then the transcript (it only grows during a meeting), then the chat.
+ * The request. Caching is a prefix match, so the order goes from the parts
+ * that never change to the parts that change each time: the system prompt,
+ * the project, the transcript in documents of CHUNK_LINES lines (during a
+ * meeting only the last ones change), then what changes (line count,
+ * participants, notes), then the chat. The cache breakpoints go on the last
+ * two documents that cannot change: the newer one writes, the older one
+ * reads the entry of the request before, when a document has just become full.
  */
 export function buildRequest(input: AskInput): CreateParams {
   const { transcript, project, turns, model, effort, webSearch } = input;
@@ -206,24 +232,23 @@ export function buildRequest(input: AskInput): CreateParams {
   }
   const notes = notesText(transcript);
   const intro = [aboutMeeting(transcript), notes].filter((part) => part).join('\n\n');
+  const documents = document.starts.map((start, index) => {
+    const lines = document.blocks.slice(start, start + CHUNK_LINES);
+    const cached = index < document.frozen && index >= document.frozen - 2;
+    return {
+      type: 'document' as const,
+      // The title stays the same as the document grows: it is part of the cached prefix.
+      title: document.starts.length === 1 ? `Transcript: ${transcript.meeting.title}` : `Transcript: ${transcript.meeting.title}, from line ${start + 1}`,
+      citations: { enabled: true },
+      // An empty meeting still needs one block.
+      source: { type: 'content' as const, content: (lines.length > 0 ? lines : ['(No lines yet.)']).map((text) => ({ type: 'text' as const, text })) },
+      ...(cached ? { cache_control: { type: 'ephemeral' as const } } : {}),
+    };
+  });
   const messages: MessageParam[] = [
     {
       role: 'user',
-      content: [
-        {
-          type: 'document',
-          title: transcript.meeting.title,
-          context: intro,
-          citations: { enabled: true },
-          // An empty meeting still needs one block.
-          source: {
-            type: 'content',
-            content: (document.blocks.length > 0 ? document.blocks : ['(No lines yet.)']).map((text) => ({ type: 'text' as const, text })),
-          },
-          cache_control: { type: 'ephemeral' },
-        },
-        { type: 'text', text: first.text },
-      ],
+      content: [...documents, { type: 'text', text: `About this meeting:\n${intro}` }, { type: 'text', text: first.text }],
     },
     ...turns.slice(1).map((turn): MessageParam => ({ role: turn.role, content: turn.text })),
   ];
@@ -289,7 +314,8 @@ export function readAnswer(message: Message, document: TranscriptDocument, model
     const sources: Source[] = [];
     for (const citation of block.citations ?? []) {
       if (citation.type === 'content_block_location') {
-        for (let index = citation.start_block_index; index < citation.end_block_index; index += 1) {
+        for (let inDocument = citation.start_block_index; inDocument < citation.end_block_index; inDocument += 1) {
+          const index = blockIndex(document, citation.document_index, inDocument);
           const key = document.keys[index];
           if (!key || sources.some((source) => source.kind === 'line' && source.key === key)) continue;
           const segment = transcript.segments[index];

@@ -7,6 +7,7 @@ import {
   recapToReplace,
   retentionDays,
   sanitizeAnnotations,
+  shotsInUse,
   transcriptId,
   withAnnotations,
   type SavedRecap,
@@ -208,5 +209,24 @@ describe('a new capture of the same recap', () => {
     expect(recapToReplace(saved, { ...saved, id: 'dom-b', lines: 40 })).toBeUndefined();
     expect(recapToReplace(saved, { ...saved })).toBeUndefined();
     expect(recapToReplace(null, saved)).toBeUndefined();
+  });
+});
+
+describe('screenshot ids in the library index', () => {
+  const shot = (id: string) => ({ id, takenAt: 1, offsetMs: 0, width: 16, height: 9, trigger: 'manual' as const });
+  it('keeps the ids of the screenshots of a meeting in its entry', () => {
+    const transcript = { ...buildTranscript([], { meeting: { title: 'T', host: 'h' }, method: 'captions', adapter: 'a' }), screenshots: [shot('s1'), shot('s2')] };
+    expect(entryFor(transcript, 1, false).shots).toEqual(['s1', 's2']);
+    expect(entryFor(buildTranscript([], { meeting: { title: 'T', host: 'h' }, method: 'dom', adapter: 'a' }), 1, false).shots).toEqual([]);
+  });
+  it('collects the ids in use, and names the older entries that have none', () => {
+    const base = entryFor(buildTranscript([], { meeting: { title: 'T', host: 'h' }, method: 'dom', adapter: 'a' }), 1, false);
+    const { used, unknown } = shotsInUse([
+      { ...base, id: 'a', shots: ['s1'] },
+      { ...base, id: 'b', shots: [] },
+      { ...base, id: 'old', shots: undefined },
+    ]);
+    expect([...used]).toEqual(['s1']);
+    expect(unknown).toEqual(['old']);
   });
 });

@@ -30,7 +30,7 @@ import { newMeetingText, send, type CaptureProgress, type CaptureResponse, type 
 import { ConversationView } from './conversation';
 import { ChatView, type AskContext, type Availability } from './chat';
 import { formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
-import { loadKey } from '../shared/keys';
+import { KEY_NAMES, loadKey } from '../shared/keys';
 import { PROVIDERS } from '../core/models';
 import { listParticipants, participantLine } from '../core/participants';
 import {
@@ -1053,8 +1053,8 @@ onStoreChanged(() => {
   });
 });
 chrome.storage.onChanged.addListener((changes, area) => {
-  // The API key: Options can add or remove it while the panel is open.
-  if ('ai:key' in changes) void refreshAi();
+  // The API keys (local or session storage): Options can add or remove one while the panel is open.
+  if (KEY_NAMES.some((name) => name in changes)) void refreshAi();
   if (area !== 'local') return;
   if (LIBRARY_INDEX_KEY in changes || PROJECTS_KEY in changes) void renderLibrary();
   // Bookmarks from a side panel in another window.

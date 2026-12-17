@@ -73,14 +73,16 @@ describe('the Claude request', () => {
     const document = content[0] as { type: string; citations: unknown; cache_control: unknown; source: { type: string; content: Array<{ text: string }> } };
     expect(document.type).toBe('document');
     expect(document.citations).toEqual({ enabled: true });
-    expect(document.cache_control).toEqual({ type: 'ephemeral' });
+    // A short live recording: every line can still change, so nothing is cached yet.
+    expect(document.cache_control).toBeUndefined();
     expect(document.source.type).toBe('content');
     expect(document.source.content.map((block) => block.text)).toEqual([
       '[0:00] Ana Ruiz: Welcome to the review.',
       '[1:05] Sam Lee: Mail me at sam@example.com.',
       '[2:05] Ana Ruiz: Revenue grew 40 percent last year.',
     ]);
-    expect(content[1]).toEqual({ type: 'text', text: 'What was decided?' });
+    expect((content[1] as { text: string }).text).toMatch(/^About this meeting:\nMeeting: Client review\n/);
+    expect(content[2]).toEqual({ type: 'text', text: 'What was decided?' });
     expect(params.system).toEqual([{ type: 'text', text: SYSTEM_PROMPT }]);
     expect(params.output_config).toEqual({ effort: 'low' });
     expect(params.tools).toBeUndefined();
@@ -153,6 +155,86 @@ describe('the Claude request', () => {
     const input = { transcript: meeting(), project: null, model: 'claude-opus-5-5' as const, effort: 'low' as const, webSearch: false };
     expect(() => buildRequest({ ...input, turns: [] })).toThrow();
     expect(() => buildRequest({ ...input, turns: [{ role: 'user', text: 'a' }, { role: 'assistant', text: 'b' }] })).toThrow();
+  });
+});
+
+describe('the cache of a long meeting', () => {
+  function long(lines: number, method: 'captions' | 'dom' = 'captions') {
+    const rows = Array.from({ length: lines }, (_, index) => ({
+      key: `k${index}`,
+      index,
+      speaker: index % 2 ? 'Sam Lee' : 'Ana Ruiz',
+      timestamp: null,
+      startMs: index * 5000,
+      text: `Invented line ${index + 1}.`,
+    }));
+    return buildTranscript(rows, { meeting: { title: 'Long review', start: '2026-12-16T15:00:00Z', host: 'test' }, method, adapter: 'test' });
+  }
+  const ask = (transcript: ReturnType<typeof long>) =>
+    buildRequest({ transcript, project: PROJECT, turns: [{ role: 'user', text: 'What changed?' }], model: 'claude-opus-5-5', effort: 'low', webSearch: false });
+  type Block = { type: string; title?: string; cache_control?: unknown; source?: { content: Array<{ text: string }> } };
+  const blocks = (params: ReturnType<typeof ask>) => params.messages[0]!.content as unknown as Block[];
+  /** The request up to and with the last cache breakpoint, as the API sees the prefix. */
+  function cachedPrefix(params: ReturnType<typeof ask>): string {
+    const content = blocks(params);
+    let last = -1;
+    content.forEach((block, index) => {
+      if (block.cache_control) last = index;
+    });
+    return JSON.stringify([params.system, params.tools ?? null, params.model, content.slice(0, last + 1).map(unmarked)]);
+  }
+  /** The markers are not part of the cached content: a request may move them and still read the entry. */
+  const unmarked = ({ cache_control: _marker, ...block }: Block) => block;
+
+  it('splits the transcript into documents, and caches the last two that cannot change', () => {
+    const params = ask(long(650));
+    const documents = blocks(params).filter((block) => block.type === 'document');
+    expect(documents.map((document) => document.source!.content.length)).toEqual([200, 200, 200, 50]);
+    // 630 lines cannot change: documents 1 to 3 are full and older than the last 20 lines.
+    expect(documents.map((document) => Boolean(document.cache_control))).toEqual([false, true, true, false]);
+    expect(documents[1]!.title).toBe('Transcript: Long review, from line 201');
+  });
+
+  it('keeps the cached prefix byte for byte when the meeting grows, and puts the line count after it', () => {
+    const before = ask(long(650));
+    const after = ask(long(655));
+    expect(cachedPrefix(after)).toBe(cachedPrefix(before));
+    expect(cachedPrefix(before)).not.toContain('Lines: 650');
+    expect(JSON.stringify(before.messages)).toContain('Lines: 650');
+  });
+
+  it('reads the entry of the request before when a document has just become full', () => {
+    // At 619 lines, line 600 is one of the last 20, so document 3 (lines 401-600) can still change. At 620 it cannot.
+    const earlier = blocks(ask(long(619)));
+    const later = blocks(ask(long(620)));
+    const marked = (content: Block[]) => content.flatMap((block, index) => (block.cache_control ? [index] : []));
+    expect(marked(earlier)).toEqual([0, 1]);
+    expect(marked(later)).toEqual([1, 2]);
+    // The older breakpoint of the later request is the newer one of the earlier request: the same bytes up to it.
+    expect(JSON.stringify(later.slice(0, 2).map(unmarked))).toBe(JSON.stringify(earlier.slice(0, 2).map(unmarked)));
+  });
+
+  it('caches all of a recap, which does not change', () => {
+    const documents = blocks(ask(long(450, 'dom'))).filter((block) => block.type === 'document');
+    expect(documents.map((document) => Boolean(document.cache_control))).toEqual([false, true, true]);
+  });
+
+  it('maps a citation in a later document to its line', () => {
+    const transcript = long(450, 'dom');
+    const answer = readAnswer(
+      message([
+        {
+          type: 'text',
+          text: 'It changed.',
+          citations: [{ type: 'content_block_location', cited_text: 'x', document_index: 2, document_title: null, start_block_index: 4, end_block_index: 5, file_id: null }],
+        },
+      ]),
+      transcriptDocument(transcript),
+      'claude-opus-5-5',
+      transcript,
+    );
+    expect(answer.citedKeys).toEqual(['k404']);
+    expect(answer.parts[0]!.sources[0]).toMatchObject({ kind: 'line', quote: '[33:40] Ana Ruiz: Invented line 405.' });
   });
 });
 

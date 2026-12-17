@@ -38,6 +38,26 @@ export interface LibraryEntry {
   ended: boolean;
   /** The project of the meeting, or null for no project. */
   projectId?: string | null;
+  /**
+   * The ids of the screenshots of the meeting, so that the clean-up of the
+   * images reads the index and not every transcript. Missing in entries saved
+   * before version 0.5.1: then the transcript tells.
+   */
+  shots?: string[];
+}
+
+/**
+ * The screenshot ids that the kept meetings use. The entries with no shots
+ * field are returned apart: only their transcripts must be read.
+ */
+export function shotsInUse(entries: LibraryEntry[]): { used: Set<string>; unknown: string[] } {
+  const used = new Set<string>();
+  const unknown: string[] = [];
+  for (const entry of entries) {
+    if (Array.isArray(entry.shots)) for (const id of entry.shots) used.add(id);
+    else unknown.push(entry.id);
+  }
+  return { used, unknown };
 }
 
 /** A group of meetings, for example one client. */
@@ -234,6 +254,7 @@ export function entryFor(transcript: Transcript, savedAt: number, ended: boolean
     durationSec: transcript.meeting.durationSec,
     method: transcript.capture.method,
     ended,
+    shots: (transcript.screenshots ?? []).map((shot) => shot.id),
   };
 }
 

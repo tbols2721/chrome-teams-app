@@ -38,9 +38,10 @@ export function numberedTranscript(transcript: Transcript, document: TranscriptD
 }
 
 /**
- * The request. The order keeps the automatic prompt cache: the fixed
- * instructions, then the transcript (it only grows during a meeting), then
- * the chat. store: false, so OpenAI does not keep the conversation for later
+ * The request. The order keeps the automatic prompt cache (a prefix match):
+ * the fixed instructions, then the transcript (it only grows during a
+ * meeting), then what changes (line count, participants, notes), then the
+ * chat. store: false, so OpenAI does not keep the conversation for later
  * retrieval.
  */
 export function buildOpenAIRequest(input: AskInput): CreateParams {
@@ -54,13 +55,15 @@ export function buildOpenAIRequest(input: AskInput): CreateParams {
     const context = project.context.trim();
     instructions += `\n\nProject: ${project.name}${context ? `\nBackground from the user:\n${context}` : ''}`;
   }
+  // The transcript first: it only grows at the end, so the cache keeps its start. The line count,
+  // participants, and notes change, so they come after it.
   const intro = [aboutMeeting(transcript), notesText(transcript)].filter((part) => part).join('\n\n');
-  const meeting = `${intro}\n\nTranscript:\n${numberedTranscript(transcript)}`;
   const input_: InputItem[] = [
     {
       role: 'user',
       content: [
-        { type: 'input_text', text: meeting },
+        { type: 'input_text', text: `Transcript of ${transcript.meeting.title}:\n${numberedTranscript(transcript)}` },
+        { type: 'input_text', text: `About this meeting:\n${intro}` },
         { type: 'input_text', text: first.text },
       ],
     },

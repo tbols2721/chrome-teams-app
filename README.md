@@ -784,8 +784,10 @@ question.
 
 Each question sends the whole meeting so far. One hour of talk is about 15,000 to 20,000
 tokens. With Claude Opus 5.5, a question about a one-hour meeting is about $0.08 to $0.10, plus
-the answer. Questions that come close together (within a few minutes) with no new lines reuse a
-cache and cost much less, with both providers. Haiku 5.5 costs about 40 times less than Opus.
+the answer. Questions that come close together (within about 5 minutes) reuse a cache and cost
+much less, with both providers. During a meeting the cache keeps the older part of the meeting,
+so new captions do not make the next question pay for the whole meeting again: only the newest
+lines (about the last 200) are read at full price. Haiku 5.5 costs about 40 times less than Opus.
 
 ### Messages and what to do
 

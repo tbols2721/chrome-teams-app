@@ -60,7 +60,20 @@ describe('the OpenAI request', () => {
     expect(first.role).toBe('user');
     expect(first.content[0]!.text).toContain('[L3]');
     expect(first.content[0]!.text).toContain('Client review');
-    expect(first.content[1]!.text).toBe('Summarize the meeting.');
+    expect(first.content[1]!.text).toMatch(/^About this meeting:\n/);
+    expect(first.content[2]!.text).toBe('Summarize the meeting.');
+  });
+
+  it('keeps the start of the request the same when a line is added, for the cache', () => {
+    const before = buildOpenAIRequest(input());
+    const grown = meeting();
+    grown.segments.push({ ...grown.segments[2]!, i: 3, key: 'c4', text: 'One more invented line.' });
+    const after = buildOpenAIRequest(input({ transcript: grown }));
+    const text = (request: typeof before) => (request.input as Array<{ content: Array<{ text: string }> }>)[0]!.content[0]!.text;
+    // The transcript text only grows at its end; the line count is not in it.
+    expect(text(after).startsWith(text(before))).toBe(true);
+    expect(text(before)).not.toContain('Lines:');
+    expect(after.instructions).toBe(before.instructions);
   });
 
   it('sends the redacted text of prepare()', () => {

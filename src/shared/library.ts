@@ -17,6 +17,7 @@ import {
   projectForSave,
   PROJECTS_KEY,
   sanitizeProjects,
+  shotsInUse,
   type Annotations,
   type LibraryEntry,
   type Project,
@@ -133,8 +134,9 @@ export async function deleteEntriesNow(ids: string[], remember: boolean): Promis
   const drop = new Set(ids);
   const index = (await loadIndex()).filter((item) => !drop.has(item.id));
   // The screenshot images of the meetings go with them.
-  const items = await chrome.storage.local.get(ids.map(libraryItemKey));
-  await deleteShotsNow(Object.values(items).flatMap((item) => shotIds(isTranscript(item) ? item : null)));
+  const { used, unknown } = shotsInUse((await loadIndex()).filter((item) => drop.has(item.id)));
+  const items = unknown.length > 0 ? await chrome.storage.local.get(unknown.map(libraryItemKey)) : {};
+  await deleteShotsNow([...used, ...Object.values(items).flatMap((item) => shotIds(isTranscript(item) ? item : null))]);
   await chrome.storage.local.remove(ids.flatMap((id) => [libraryItemKey(id), annotationsKey(id), chatKey(id)]));
   await chrome.storage.local.set({ [LIBRARY_INDEX_KEY]: index });
   if (remember) {
@@ -171,9 +173,22 @@ export async function pruneLibraryNow(days: number, now = Date.now()): Promise<n
   const index = await loadIndex();
   const ids = expiredIds(index, days, now);
   await deleteEntriesNow(ids, false);
-  // Screenshot images that no saved meeting uses.
-  const keptItems = await chrome.storage.local.get(index.filter((entry) => !ids.includes(entry.id)).map((entry) => libraryItemKey(entry.id)));
-  await pruneShotsNow(new Set(Object.values(keptItems).flatMap((item) => shotIds(isTranscript(item) ? item : null))), now);
+  // Screenshot images that no saved meeting uses. The index has the ids; an entry from before 0.5.1
+  // has none, so its transcript is read one time and the index gets its ids.
+  const kept = await loadIndex();
+  const { used, unknown } = shotsInUse(kept);
+  if (unknown.length > 0) {
+    const items = await chrome.storage.local.get(unknown.map(libraryItemKey));
+    const found = new Map<string, string[]>();
+    for (const id of unknown) {
+      const item: unknown = items[libraryItemKey(id)];
+      const shots = shotIds(isTranscript(item) ? item : null);
+      found.set(id, shots);
+      for (const shot of shots) used.add(shot);
+    }
+    await chrome.storage.local.set({ [LIBRARY_INDEX_KEY]: kept.map((entry) => (found.has(entry.id) ? { ...entry, shots: found.get(entry.id) } : entry)) });
+  }
+  await pruneShotsNow(used, now);
   if (days > 0) {
     const kept = new Set(index.map((entry) => entry.id));
     const limit = now - days * 86_400_000;

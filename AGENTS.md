@@ -108,9 +108,14 @@ Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by 
   `Authorization: Bearer`.
 - Requests are built by pure functions in `src/core/ai.ts` (tested in `tests/unit/ai.test.ts`);
   the client and the streaming are in `src/shared/claude.ts`.
-- The transcript goes as a `document` with one content block for each line and citations on;
-  `content_block_location` indexes map back to segment keys. Keep that mapping if you change the
-  document.
+- The transcript goes as `document`s of `CHUNK_LINES` (200) lines, one content block for each
+  line, citations on. A citation's `document_index` and block index map back to the segment key
+  through `blockIndex()`. Keep that mapping if you change the documents.
+- Keep the request cache-stable (caching is a prefix match): the system prompt, the project, the
+  documents, then what changes (line count, participants, notes in "About this meeting"), then
+  the chat. Cache breakpoints go on the last two documents that cannot change (a caption
+  recording's last 20 lines can). `tests/unit/ai.test.ts` checks that the cached prefix stays
+  byte-identical when lines are added; the OpenAI request keeps the same order.
 - Model ids, prices, the web search tool version, and the fallback beta are in `src/core/ai.ts`.
   API details change: **check the current Claude API documentation before you change a model
   id, a tool version, a beta header, or a price**, and do not guess SDK names; read the
