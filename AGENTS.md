@@ -39,7 +39,13 @@ src/
                 widget.ts (page control in a closed shadow root), main.ts (wiring)
   injected/     MAIN-world network observer (optional network capture)
   background/   service worker: the only writer of the library, alerts, shortcuts, badge
-  sidepanel/    panel.ts (wiring), conversation.ts (live view, line menu), chat.ts (Ask AI)
+  sidepanel/    panel.ts (layout, Chrome listeners, start), state.ts (shared state and its
+                events: settings, model, lines, library, ai), source.ts (which transcript
+                shows), view.ts (the conversation and the render of each change),
+                annotations.ts, one module per section (capture, participants,
+                meeting-notes, shots, ai, saved, export, diagnostics), ui.ts (helpers),
+                conversation.ts (live view, line menu), chat.ts (Ask AI chat),
+                screenshots.ts (gallery)
   options/      options page
   popup/        toolbar popup
   shared/       messages, store (settings, policy), library (storage), keys (API keys),
@@ -88,6 +94,10 @@ Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by 
 - **The service worker is the only writer of the library.** Writes go through `serial()` in
   `src/shared/library.ts`, from a message handler in `src/background/worker.ts`. Pages read
   storage directly and send messages to change it.
+- **The side panel is one module per section.** A section keeps its elements and subscribes to
+  the events of `state.ts` (`on('model', ...)`) or to the render pass (`onRender` in `view.ts`).
+  `panel.ts` only puts the sections in the page and connects Chrome events. Imports go one way
+  (no cycles): `state`/`ui` <- `annotations` <- `view` <- `source` <- the sections <- `panel`.
 - **Settings and policy are sanitized.** A new setting goes into `Settings`, `DEFAULT_SETTINGS`,
   and `sanitizeSettings()` in `src/core/settings.ts`. A new policy key also goes into
   `src/managed-schema.json` and the policy table of `docs/ADMIN.md`.
