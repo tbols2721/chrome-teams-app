@@ -1,0 +1,224 @@
+// Settings (the user sets them) and policy (the tenant admin sets it).
+// The values are checked each time, because storage can hold old or invalid data.
+
+import { FORMAT_IDS, isFormatId, type FormatId } from './exporters';
+
+export interface CustomSelectors {
+  row: string;
+  speaker: string;
+  timestamp: string;
+  text: string;
+  scroller: string;
+}
+
+export interface Settings {
+  defaultFormat: FormatId;
+  timestamps: boolean;
+  header: boolean;
+  merge: boolean;
+  filenameTemplate: string;
+  chunkTokens: number;
+  chunkOverlapTokens: number;
+  redactEmail: boolean;
+  redactPhone: boolean;
+  redactCustom: string[];
+  aliases: Record<string, string>;
+  anonymize: boolean;
+  /** Experimental. Reads the transcript payload that the page loads. */
+  networkCapture: boolean;
+  /** Advanced. Replaces the built-in adapters when Teams changes its page. */
+  customSelectors: CustomSelectors | null;
+  noticeAccepted: boolean;
+  showWidget: boolean;
+  /** Records the live captions of a meeting while captions are on. */
+  captureCaptions: boolean;
+  /** Keeps each caption recording on this computer, in the library of the side panel. */
+  saveToLibrary: boolean;
+  /** The library deletes a meeting this many days after its last save. 0 keeps it. */
+  libraryDays: number;
+  /** Downloads the transcript in the default format when a meeting ends. */
+  downloadOnEnd: boolean;
+  /** Shows a warning in a meeting when the live captions are off. */
+  warnCaptionsOff: boolean;
+  /** Words and names that start an alert when someone says them. */
+  alertKeywords: string[];
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  defaultFormat: 'md',
+  timestamps: true,
+  header: true,
+  merge: true,
+  filenameTemplate: '{title}_{date}',
+  chunkTokens: 6000,
+  chunkOverlapTokens: 200,
+  redactEmail: false,
+  redactPhone: false,
+  redactCustom: [],
+  aliases: {},
+  anonymize: false,
+  networkCapture: false,
+  customSelectors: null,
+  noticeAccepted: false,
+  showWidget: true,
+  captureCaptions: true,
+  saveToLibrary: true,
+  libraryDays: 30,
+  downloadOnEnd: false,
+  warnCaptionsOff: true,
+  alertKeywords: [],
+};
+
+export interface Policy {
+  exportDisabled: boolean;
+  clipboardDisabled: boolean;
+  /** Null permits all formats. */
+  allowedFormats: FormatId[] | null;
+  forceRedaction: boolean;
+  redactionPatterns: string[];
+  networkCaptureDisabled: boolean;
+  captionCaptureDisabled: boolean;
+  /** Stops the library: no meeting is kept on the computer after the browser closes. */
+  libraryDisabled: boolean;
+  /** The longest time in days that the library keeps a meeting. 0 sets no limit. */
+  libraryMaxDays: number;
+  noticeText: string;
+}
+
+export const DEFAULT_POLICY: Policy = {
+  exportDisabled: false,
+  clipboardDisabled: false,
+  allowedFormats: null,
+  forceRedaction: false,
+  redactionPatterns: [],
+  networkCaptureDisabled: false,
+  captionCaptureDisabled: false,
+  libraryDisabled: false,
+  libraryMaxDays: 0,
+  noticeText: '',
+};
+
+export const DEFAULT_NOTICE =
+  'This tool saves the transcript outside Microsoft Teams. Your organization can restrict that. ' +
+  'Make sure that your organization and the meeting organizer permit the export. ' +
+  'A saved file is not protected by retention or data loss prevention rules.';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function bool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function int(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function strings(value: unknown, limit = 50): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string' && item.length <= 500).slice(0, limit);
+}
+
+function selectors(value: unknown): CustomSelectors | null {
+  if (!isRecord(value)) return null;
+  const read = (key: string): string => (typeof value[key] === 'string' ? (value[key] as string).trim() : '');
+  const result: CustomSelectors = {
+    row: read('row'),
+    speaker: read('speaker'),
+    timestamp: read('timestamp'),
+    text: read('text'),
+    scroller: read('scroller'),
+  };
+  return result.row ? result : null;
+}
+
+export function sanitizeSettings(raw: unknown): Settings {
+  const source = isRecord(raw) ? raw : {};
+  const aliases: Record<string, string> = {};
+  if (isRecord(source.aliases)) {
+    for (const [name, alias] of Object.entries(source.aliases)) {
+      if (typeof alias === 'string' && alias.trim() && name.length <= 200) aliases[name] = alias.trim().slice(0, 200);
+    }
+  }
+  const template =
+    typeof source.filenameTemplate === 'string' && source.filenameTemplate.trim()
+      ? source.filenameTemplate.trim().slice(0, 200)
+      : DEFAULT_SETTINGS.filenameTemplate;
+  return {
+    defaultFormat: isFormatId(source.defaultFormat) ? source.defaultFormat : DEFAULT_SETTINGS.defaultFormat,
+    timestamps: bool(source.timestamps, DEFAULT_SETTINGS.timestamps),
+    header: bool(source.header, DEFAULT_SETTINGS.header),
+    merge: bool(source.merge, DEFAULT_SETTINGS.merge),
+    filenameTemplate: template,
+    chunkTokens: int(source.chunkTokens, DEFAULT_SETTINGS.chunkTokens, 200, 200_000),
+    chunkOverlapTokens: int(source.chunkOverlapTokens, DEFAULT_SETTINGS.chunkOverlapTokens, 0, 20_000),
+    redactEmail: bool(source.redactEmail, DEFAULT_SETTINGS.redactEmail),
+    redactPhone: bool(source.redactPhone, DEFAULT_SETTINGS.redactPhone),
+    redactCustom: strings(source.redactCustom),
+    aliases,
+    anonymize: bool(source.anonymize, DEFAULT_SETTINGS.anonymize),
+    networkCapture: bool(source.networkCapture, DEFAULT_SETTINGS.networkCapture),
+    customSelectors: selectors(source.customSelectors),
+    noticeAccepted: bool(source.noticeAccepted, DEFAULT_SETTINGS.noticeAccepted),
+    showWidget: bool(source.showWidget, DEFAULT_SETTINGS.showWidget),
+    captureCaptions: bool(source.captureCaptions, DEFAULT_SETTINGS.captureCaptions),
+    saveToLibrary: bool(source.saveToLibrary, DEFAULT_SETTINGS.saveToLibrary),
+    libraryDays: int(source.libraryDays, DEFAULT_SETTINGS.libraryDays, 0, 3650),
+    downloadOnEnd: bool(source.downloadOnEnd, DEFAULT_SETTINGS.downloadOnEnd),
+    warnCaptionsOff: bool(source.warnCaptionsOff, DEFAULT_SETTINGS.warnCaptionsOff),
+    alertKeywords: strings(source.alertKeywords)
+      .map((keyword) => keyword.trim().slice(0, 100))
+      .filter((keyword) => keyword.length > 0),
+  };
+}
+
+export function sanitizePolicy(raw: unknown): Policy {
+  const source = isRecord(raw) ? raw : {};
+  let allowedFormats: FormatId[] | null = null;
+  if (Array.isArray(source.allowedFormats)) {
+    const valid = source.allowedFormats.filter(isFormatId);
+    // A list with no valid format would lock the user out by accident, so it disables export.
+    allowedFormats = valid;
+  }
+  const policy: Policy = {
+    exportDisabled: bool(source.exportDisabled, false),
+    clipboardDisabled: bool(source.clipboardDisabled, false),
+    allowedFormats,
+    forceRedaction: bool(source.forceRedaction, false),
+    redactionPatterns: strings(source.redactionPatterns),
+    networkCaptureDisabled: bool(source.networkCaptureDisabled, false),
+    captionCaptureDisabled: bool(source.captionCaptureDisabled, false),
+    libraryDisabled: bool(source.libraryDisabled, false),
+    libraryMaxDays: int(source.libraryMaxDays, 0, 0, 3650),
+    noticeText: typeof source.noticeText === 'string' ? source.noticeText.slice(0, 1000) : '',
+  };
+  if (policy.allowedFormats && policy.allowedFormats.length === 0) policy.exportDisabled = true;
+  return policy;
+}
+
+export function allowedFormats(policy: Policy): FormatId[] {
+  if (policy.exportDisabled) return [];
+  return policy.allowedFormats ? [...policy.allowedFormats] : [...FORMAT_IDS];
+}
+
+/** The requested format, or the first permitted format when policy blocks it. */
+export function resolveFormat(requested: FormatId, policy: Policy): FormatId | null {
+  const allowed = allowedFormats(policy);
+  if (allowed.includes(requested)) return requested;
+  return allowed[0] ?? null;
+}
+
+export function networkCaptureOn(settings: Settings, policy: Policy): boolean {
+  return settings.networkCapture && !policy.networkCaptureDisabled && !policy.exportDisabled;
+}
+
+export function captionCaptureOn(settings: Settings, policy: Policy): boolean {
+  return settings.captureCaptions && !policy.captionCaptureDisabled && !policy.exportDisabled;
+}
+
+/** The library keeps meetings only when the user wants it and the policy permits it. */
+export function libraryOn(settings: Settings, policy: Policy): boolean {
+  return settings.saveToLibrary && !policy.libraryDisabled && !policy.exportDisabled;
+}

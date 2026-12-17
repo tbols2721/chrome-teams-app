@@ -1,0 +1,762 @@
+// The side panel: preview, filters, speaker aliases, export, file import, diagnostics.
+
+import { EXPORTERS, getExporter, type FormatId } from '../core/exporters';
+import { renderText } from '../core/exporters/text';
+import { buildTranscript, isTranscript, type Transcript } from '../core/model';
+import { parseStreamJson, parseVtt } from '../core/parsers';
+import { exportOptions, prepare, renderExport, type Prepared, type Rendered } from '../core/pipeline';
+import {
+  allowedFormats,
+  DEFAULT_NOTICE,
+  DEFAULT_POLICY,
+  DEFAULT_SETTINGS,
+  libraryOn,
+  resolveFormat,
+  type Policy,
+  type Settings,
+} from '../core/settings';
+import { formatDuration, formatShort, parseTimestamp } from '../core/time';
+import { NO_FILTER, speakerStats, type ViewFilter } from '../core/transforms';
+import { copyText, downloadRendered } from '../shared/actions';
+import { clear, el } from '../shared/dom';
+import { send, type CaptureProgress, type CaptureResponse, type TabStatus } from '../shared/messages';
+import { ConversationView } from './conversation';
+import {
+  annotationsKey,
+  LIBRARY_INDEX_KEY,
+  MAX_NOTES,
+  sanitizeAnnotations,
+  transcriptId,
+  type Annotations,
+  type LibraryEntry,
+  type MarkKind,
+} from '../core/library';
+import { loadAnnotations, loadIndex, loadItem, saveAnnotations } from '../shared/library';
+import { loadPolicy, loadSettings, onStoreChanged, saveSettings } from '../shared/store';
+
+const PREVIEW_LIMIT = 150_000;
+/** The live mark shows while the captions update at least this often. */
+const LIVE_WINDOW_MS = 8000;
+
+let tabId: number | null = null;
+let model: Transcript | null = null;
+let settings: Settings = DEFAULT_SETTINGS;
+let policy: Policy = DEFAULT_POLICY;
+let filter: ViewFilter = { ...NO_FILTER };
+let format: FormatId | null = null;
+let current: { prepared: Prepared; rendered: Rendered } | null = null;
+let previewTimer: ReturnType<typeof setTimeout> | undefined;
+let tabStatus: TabStatus | null = null;
+/** The bookmarks and notes of the transcript on the screen. */
+let annotations: Annotations = { marks: {}, notes: [] };
+let annotationsId: string | null = null;
+/** False while the bookmarks of the transcript load. Edits wait, so they do not replace the stored ones. */
+let annotationsReady = false;
+/** A meeting from the library. While it shows, the tab does not replace it. */
+let viewingSaved: LibraryEntry | null = null;
+
+// --- Elements ---------------------------------------------------------------
+
+const title = el('h1', { text: 'Recap Export' });
+const stats = el('p', { class: 'quiet', text: 'No transcript yet.' });
+const warnings = el('div', { class: 'warn', hidden: true });
+const captureButton = el('button', { class: 'primary', text: 'Capture transcript' });
+const searchPageButton = el('button', { text: 'Search this page', hidden: true, title: 'Look for a transcript without the usual page markers' });
+const importButton = el('button', { text: 'Import file', title: 'Open a .vtt or .json transcript file' });
+const fileInput = el('input', { type: 'file', hidden: true, attrs: { accept: '.vtt,.json,text/vtt,application/json' } });
+const stopButton = el('button', { text: 'Stop', hidden: true });
+const progressFill = el('div');
+const progressBar = el('div', { class: 'bar', hidden: true }, [progressFill]);
+const status = el('div', { class: 'status', attrs: { role: 'status', 'aria-live': 'polite' } });
+
+const formatSelect = el('select', { attrs: { 'aria-label': 'Export format' } });
+const timestampsCheck = el('input', { type: 'checkbox' });
+const headerCheck = el('input', { type: 'checkbox' });
+const mergeCheck = el('input', { type: 'checkbox' });
+const emailCheck = el('input', { type: 'checkbox' });
+const phoneCheck = el('input', { type: 'checkbox' });
+const anonymizeCheck = el('input', { type: 'checkbox' });
+
+const speakersBody = el('tbody');
+const fromInput = el('input', { type: 'text', placeholder: 'From 0:00', attrs: { 'aria-label': 'From time' } });
+const toInput = el('input', { type: 'text', placeholder: 'To 1:00:00', attrs: { 'aria-label': 'To time' } });
+const searchInput = el('input', { type: 'text', placeholder: 'Show only lines that contain…', attrs: { 'aria-label': 'Search' } });
+
+const preview = el('pre', { class: 'preview', attrs: { tabindex: '0', 'aria-label': 'Preview' } });
+const counts = el('p', { class: 'quiet small' });
+const copyButton = el('button', { text: 'Copy' });
+const downloadButton = el('button', { class: 'primary', text: 'Download' });
+const notice = el('div', { class: 'warn', hidden: true });
+const diagnostics = el('pre', { class: 'preview' });
+const conversation = new ConversationView({
+  onMark: (key, kind) => void changeAnnotations((current) => setMark(current, key, kind)),
+  onAddNote: (text) =>
+    void changeAnnotations((current) => ({
+      ...current,
+      notes: [...current.notes, { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, atMs: noteTime(), text }].slice(-MAX_NOTES),
+    })),
+  onDeleteNote: (id) => void changeAnnotations((current) => ({ ...current, notes: current.notes.filter((note) => note.id !== id) })),
+});
+const savedBanner = el('div', { class: 'box saved-banner', hidden: true });
+const saveLibraryButton = el('button', { text: 'Save to library', hidden: true, title: 'Keep this transcript in Saved meetings on this computer' });
+const libraryList = el('div', { class: 'stack library' });
+const libraryNote = el('p', { class: 'quiet small' });
+const librarySection = el('details', {}, [el('summary', { text: 'Saved meetings' }), libraryNote, libraryList]);
+const liveMark = el('span', { class: 'live', text: '● Live', hidden: true, title: 'New caption lines arrive as people speak' });
+const conversationSection = el('details', { attrs: { open: '' } }, [
+  el('summary', {}, [el('strong', { text: 'Conversation ' }), liveMark]),
+  conversation.element,
+]);
+let lastLiveUpdate = 0;
+
+function check(input: HTMLInputElement, label: string): HTMLElement {
+  return el('label', { class: 'check' }, [input, label]);
+}
+
+function setStatus(text: string, kind: 'info' | 'good' | 'error' = 'info'): void {
+  status.textContent = text;
+  status.className = kind === 'info' ? 'status' : `status ${kind}`;
+}
+
+// --- Rendering --------------------------------------------------------------
+
+function renderFormats(): void {
+  const allowed = allowedFormats(policy);
+  clear(formatSelect);
+  for (const exporter of EXPORTERS) {
+    if (!allowed.includes(exporter.id)) continue;
+    formatSelect.append(el('option', { value: exporter.id, text: exporter.label }));
+  }
+  format = resolveFormat(format ?? settings.defaultFormat, policy);
+  if (format) formatSelect.value = format;
+}
+
+function renderControls(): void {
+  renderFormats();
+  timestampsCheck.checked = settings.timestamps;
+  headerCheck.checked = settings.header;
+  mergeCheck.checked = settings.merge;
+  emailCheck.checked = settings.redactEmail || policy.forceRedaction;
+  phoneCheck.checked = settings.redactPhone || policy.forceRedaction;
+  emailCheck.disabled = policy.forceRedaction;
+  phoneCheck.disabled = policy.forceRedaction;
+  anonymizeCheck.checked = settings.anonymize;
+  copyButton.hidden = policy.clipboardDisabled;
+  const blocked = policy.exportDisabled;
+  for (const button of [captureButton, importButton, copyButton, downloadButton]) button.disabled = blocked;
+  if (blocked) setStatus('Your organization has disabled transcript export.', 'error');
+}
+
+function renderHeader(): void {
+  if (!model) {
+    title.textContent = 'Recap Export';
+    const captions = tabStatus?.state.captions ?? 0;
+    stats.textContent = tabStatus?.state.found
+      ? 'A transcript panel is open on this tab. Select "Capture transcript".'
+      : captions > 0
+        ? `Live captions recorded on this tab: ${captions} lines. Select "Capture transcript".`
+        : 'Open a meeting recap in Teams and select Transcript, or turn on live captions in a meeting. Then select "Capture transcript".';
+    warnings.hidden = true;
+    return;
+  }
+  title.textContent = model.meeting.title;
+  const parts = [
+    `${model.segments.length} lines`,
+    `${model.speakers.length} speakers`,
+    formatDuration(model.meeting.durationSec),
+    model.capture.method === 'dom'
+      ? 'from the page'
+      : model.capture.method === 'network'
+        ? 'from the network'
+        : model.capture.method === 'captions'
+          ? 'from live captions'
+          : 'from a file',
+  ].filter((part) => part);
+  stats.textContent = parts.join(' · ');
+}
+
+function renderWarnings(extra: string[]): void {
+  const lines = [...(model?.capture.warnings ?? []), ...extra];
+  clear(warnings);
+  warnings.hidden = lines.length === 0;
+  if (lines.length > 0) warnings.append(el('ul', {}, lines.map((line) => el('li', { text: line }))));
+}
+
+function renderSpeakers(): void {
+  clear(speakersBody);
+  if (!model) return;
+  for (const entry of speakerStats(model)) {
+    const included = filter.speakers === null || filter.speakers.includes(entry.id);
+    const include = el('input', {
+      type: 'checkbox',
+      checked: included,
+      attrs: { 'aria-label': `Include ${entry.name}` },
+      on: {
+        change: () => {
+          const all = (model?.speakers ?? []).map((speaker) => speaker.id);
+          const selected = new Set(filter.speakers ?? all);
+          if (include.checked) selected.add(entry.id);
+          else selected.delete(entry.id);
+          filter = { ...filter, speakers: selected.size === all.length ? null : [...selected] };
+          schedulePreview();
+        },
+      },
+    });
+    const alias = el('input', {
+      type: 'text',
+      value: settings.aliases[entry.name] ?? '',
+      placeholder: 'Rename',
+      attrs: { 'aria-label': `New name for ${entry.name}` },
+      on: {
+        change: () => {
+          const aliases = { ...settings.aliases };
+          const value = alias.value.trim();
+          if (value) aliases[entry.name] = value;
+          else delete aliases[entry.name];
+          void persist({ aliases });
+        },
+      },
+    });
+    speakersBody.append(
+      el('tr', {}, [
+        el('td', {}, [include]),
+        el('td', { text: entry.name }),
+        el('td', { class: 'num', text: `${entry.segments} · ${formatShort(entry.talkMs)}` }),
+        el('td', {}, [alias]),
+      ]),
+    );
+  }
+}
+
+function renderDiagnostics(): void {
+  const report = {
+    extensionVersion: chrome.runtime.getManifest().version,
+    browser: navigator.userAgent,
+    tab: tabStatus?.state ?? null,
+    capture: model
+      ? {
+          host: model.meeting.host,
+          method: model.capture.method,
+          adapter: model.capture.adapter,
+          capturedAt: model.capture.capturedAt,
+          complete: model.capture.complete,
+          lines: model.segments.length,
+          speakers: model.speakers.length,
+          durationSec: model.meeting.durationSec,
+          linesWithoutTime: model.segments.filter((segment) => segment.startMs === null).length,
+          warnings: model.capture.warnings,
+        }
+      : null,
+    settings: {
+      networkCapture: settings.networkCapture,
+      captureCaptions: settings.captureCaptions,
+      customSelectors: settings.customSelectors !== null,
+    },
+    policy: { ...policy, redactionPatterns: policy.redactionPatterns.length, noticeText: policy.noticeText.length > 0 },
+  };
+  // The report has no transcript text and no speaker names.
+  diagnostics.textContent = JSON.stringify(report, null, 2);
+}
+
+function renderPreview(): void {
+  current = null;
+  if (!model || !format) {
+    preview.textContent = '';
+    counts.textContent = '';
+    conversation.update(model ? prepare(model, settings, policy).transcript : null, conversationExtras());
+    renderWarnings([]);
+    renderDiagnostics();
+    return;
+  }
+  const prepared = prepare(model, settings, policy, filter, annotations);
+  // The conversation has its own search, so the export filter does not apply to it.
+  conversation.update(prepare(model, settings, policy).transcript, conversationExtras());
+  const rendered = renderExport(prepared.transcript, format, settings);
+  current = { prepared, rendered };
+
+  const text = rendered.binary
+    ? renderText(prepared.transcript, exportOptions(settings))
+    : (rendered.data as string);
+  preview.textContent =
+    text.length > PREVIEW_LIMIT
+      ? `${text.slice(0, PREVIEW_LIMIT)}\n\n… The preview stops here. The export has all the text.`
+      : text;
+
+  const extra: string[] = [];
+  if (prepared.invalidPatterns.length > 0) {
+    extra.push(`These redaction patterns are not valid and were not used: ${prepared.invalidPatterns.join(', ')}`);
+  }
+  renderWarnings(extra);
+
+  const shown = prepared.transcript.segments.length;
+  const parts = [`${shown} of ${model.segments.length} lines`, rendered.filename];
+  if (prepared.redactions > 0) parts.push(`${prepared.redactions} redactions`);
+  if (rendered.binary) parts.push('the preview shows plain text');
+  counts.textContent = parts.join(' · ');
+  copyButton.disabled = rendered.binary || policy.exportDisabled;
+  renderDiagnostics();
+}
+
+function conversationExtras(): { annotations: Annotations; keywords: string[] } {
+  conversation.setNoteHint(noteTime() === null ? 'Add a note' : 'Add a note at this time');
+  return { annotations, keywords: settings.alertKeywords };
+}
+
+// --- Bookmarks and notes ---------------------------------------------------------
+
+function setMark(current: Annotations, key: string, kind: MarkKind | null): Annotations {
+  const marks = { ...current.marks };
+  if (kind) marks[key] = kind;
+  else delete marks[key];
+  return { ...current, marks };
+}
+
+/** The time of a new note: now, in a live recording; no time, in a finished transcript. */
+function noteTime(): number | null {
+  if (!model || viewingSaved || model.capture.method !== 'captions' || !model.meeting.start) return null;
+  const at = Date.now() - Date.parse(model.meeting.start);
+  return Number.isFinite(at) && at >= 0 && at < 24 * 3_600_000 ? at : null;
+}
+
+async function changeAnnotations(change: (current: Annotations) => Annotations): Promise<void> {
+  if (!model) return;
+  const id = transcriptId(model);
+  if (id !== annotationsId || !annotationsReady) {
+    setStatus('The bookmarks are still loading. Try again.', 'error');
+    return;
+  }
+  annotations = change(annotations);
+  schedulePreview();
+  await saveAnnotations(id, annotations);
+}
+
+/** Loads the bookmarks and notes when a different transcript shows. */
+async function syncAnnotations(): Promise<void> {
+  const id = model ? transcriptId(model) : null;
+  if (id === annotationsId) return;
+  annotationsId = id;
+  annotations = { marks: {}, notes: [] };
+  annotationsReady = id === null;
+  if (id === null) return;
+  const loaded = await loadAnnotations(id);
+  if (annotationsId !== id) return;
+  annotations = loaded;
+  annotationsReady = true;
+  schedulePreview();
+}
+
+// --- Saved meetings --------------------------------------------------------------
+
+function entryLabel(entry: LibraryEntry): string {
+  const when = entry.start ? new Date(entry.start) : new Date(entry.savedAt);
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(when);
+  const parts = [date, `${entry.lines} lines`];
+  const duration = formatDuration(entry.durationSec);
+  if (duration) parts.push(duration);
+  if (!entry.ended && entry.method === 'captions') parts.push('recording');
+  return parts.join(' \u00b7 ');
+}
+
+/** A delete button that asks for a second click. */
+function confirmButton(label: string, confirmLabel: string, action: () => void): HTMLButtonElement {
+  let armed: ReturnType<typeof setTimeout> | undefined;
+  const button = el('button', { text: label });
+  button.addEventListener('click', () => {
+    if (armed === undefined) {
+      button.textContent = confirmLabel;
+      button.classList.add('danger');
+      armed = setTimeout(() => {
+        armed = undefined;
+        button.textContent = label;
+        button.classList.remove('danger');
+      }, 4000);
+      return;
+    }
+    clearTimeout(armed);
+    armed = undefined;
+    action();
+  });
+  return button;
+}
+
+async function renderLibrary(): Promise<void> {
+  const entries = await loadIndex();
+  clear(libraryList);
+  const on = libraryOn(settings, policy);
+  libraryNote.textContent = on
+    ? 'Caption recordings are saved on this computer as the meeting goes. They are never sent anywhere.' +
+      (settings.libraryDays > 0 || policy.libraryMaxDays > 0 ? ' Old meetings are deleted after the time set in Options.' : '')
+    : 'Saving meetings is off. Turn it on in Options.';
+  const summary = librarySection.querySelector('summary');
+  if (summary) summary.textContent = entries.length > 0 ? `Saved meetings (${entries.length})` : 'Saved meetings';
+  if (entries.length === 0) {
+    libraryList.append(el('p', { class: 'quiet small', text: 'No saved meetings.' }));
+    return;
+  }
+  for (const entry of entries) {
+    libraryList.append(
+      el('div', { class: 'saved' + (viewingSaved?.id === entry.id ? ' current' : '') }, [
+        el('div', { class: 'saved-text' }, [el('strong', { text: entry.title }), el('div', { class: 'quiet small', text: entryLabel(entry) })]),
+        el('div', { class: 'row' }, [
+          el('button', { text: 'Open', on: { click: () => void openSaved(entry) } }),
+          confirmButton('Delete', 'Delete now', () => void deleteSaved([entry.id])),
+        ]),
+      ]),
+    );
+  }
+  libraryList.append(
+    el('div', { class: 'row' }, [
+      confirmButton('Delete all saved meetings', 'Select again to delete all', () => void deleteSaved(entries.map((entry) => entry.id))),
+    ]),
+  );
+}
+
+async function openSaved(entry: LibraryEntry): Promise<void> {
+  const item = await loadItem(entry.id);
+  if (!item) {
+    setStatus('This saved meeting cannot be read. Delete it.', 'error');
+    return;
+  }
+  viewingSaved = entry;
+  setModel(item);
+  renderLiveMark();
+  setStatus(`Opened the saved meeting "${entry.title}".`, 'good');
+  conversationSection.open = true;
+  conversationSection.scrollIntoView({ block: 'start' });
+}
+
+async function deleteSaved(ids: string[]): Promise<void> {
+  await send({ type: 'library-delete', ids });
+  if (viewingSaved && ids.includes(viewingSaved.id)) await backToTab();
+  setStatus(ids.length === 1 ? 'The saved meeting is deleted.' : `${ids.length} saved meetings are deleted.`, 'good');
+}
+
+async function backToTab(): Promise<void> {
+  viewingSaved = null;
+  await refreshFromTab();
+}
+
+function renderSavedBanner(): void {
+  clear(savedBanner);
+  savedBanner.hidden = viewingSaved === null;
+  if (viewingSaved) {
+    savedBanner.append(
+      el('span', { text: 'A saved meeting. ' }),
+      el('button', { text: 'Back to this tab', on: { click: () => void backToTab() } }),
+    );
+  }
+  const canSave = model !== null && model.capture.method !== 'captions' && viewingSaved === null && libraryOn(settings, policy);
+  saveLibraryButton.hidden = !canSave;
+}
+
+async function saveCurrentToLibrary(): Promise<void> {
+  if (!model) return;
+  const response = await send<{ ok: boolean }>({ type: 'library-save', model, ended: true });
+  setStatus(response?.ok ? 'Saved to Saved meetings.' : 'The transcript was not saved. Check Options.', response?.ok ? 'good' : 'error');
+}
+
+function schedulePreview(): void {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(renderPreview, 120);
+}
+
+function renderAll(): void {
+  renderControls();
+  renderSavedBanner();
+  renderHeader();
+  renderSpeakers();
+  renderPreview();
+}
+
+// --- Actions ----------------------------------------------------------------
+
+async function persist(patch: Partial<Settings>): Promise<void> {
+  settings = await saveSettings(patch);
+  schedulePreview();
+}
+
+function setModel(next: Transcript | null): void {
+  model = next;
+  filter = { ...NO_FILTER };
+  fromInput.value = '';
+  toInput.value = '';
+  searchInput.value = '';
+  renderAll();
+  void syncAnnotations();
+  void renderLibrary();
+}
+
+function speakerKey(transcript: Transcript | null): string {
+  return JSON.stringify(transcript?.speakers ?? []);
+}
+
+/**
+ * New caption lines of the same meeting. The filters, the speaker table, and
+ * the scroll position stay, so a user can type an alias while people speak.
+ */
+function updateLive(next: Transcript): void {
+  const speakersChanged = speakerKey(model) !== speakerKey(next);
+  model = next;
+  void syncAnnotations();
+  lastLiveUpdate = Date.now();
+  renderLiveMark();
+  renderHeader();
+  if (speakersChanged) renderSpeakers();
+  schedulePreview();
+}
+
+function renderLiveMark(): void {
+  liveMark.hidden = !(viewingSaved === null && model?.capture.method === 'captions' && Date.now() - lastLiveUpdate < LIVE_WINDOW_MS);
+}
+
+async function refreshFromTab(live = false): Promise<void> {
+  // A saved meeting stays until the user goes back to the tab.
+  if (viewingSaved) return;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const nextTab = tab?.id ?? null;
+  const sameTab = nextTab === tabId;
+  tabId = nextTab;
+  if (tabId === null) return;
+  tabStatus = (await send<TabStatus>({ type: 'tab-status', tabId })) ?? null;
+  const stored = await send<Transcript | null>({ type: 'get-model', tabId });
+  // The user opened a saved meeting while this read ran.
+  if (viewingSaved) return;
+  const next = stored && isTranscript(stored) ? stored : null;
+  const sameRecording =
+    next !== null &&
+    model !== null &&
+    next.capture.method === 'captions' &&
+    model.capture.method === 'captions' &&
+    next.meeting.start === model.meeting.start;
+  if (live && sameTab && sameRecording) updateLive(next);
+  else {
+    if (live) lastLiveUpdate = Date.now();
+    setModel(next);
+    renderLiveMark();
+  }
+}
+
+function setBusy(busy: boolean): void {
+  captureButton.disabled = busy || policy.exportDisabled;
+  searchPageButton.disabled = busy;
+  stopButton.hidden = !busy;
+  progressBar.hidden = !busy;
+  if (busy) progressFill.style.width = '0';
+}
+
+async function runCapture(force: boolean): Promise<void> {
+  if (tabId === null) return;
+  setBusy(true);
+  setStatus('Reading the transcript…');
+  const response = await send<CaptureResponse>({ type: 'capture', tabId, force });
+  setBusy(false);
+  if (!response) {
+    setStatus('The page did not answer. Load the Teams tab again, then try again.', 'error');
+    return;
+  }
+  if (!response.ok) {
+    setStatus(response.error, 'error');
+    searchPageButton.hidden = false;
+    return;
+  }
+  searchPageButton.hidden = true;
+  viewingSaved = null;
+  setModel(response.model);
+  setStatus(
+    response.model.capture.complete ? `Captured ${response.model.segments.length} lines.` : 'The capture is not complete. See the warnings.',
+    response.model.capture.complete ? 'good' : 'error',
+  );
+}
+
+async function importFile(file: File): Promise<void> {
+  try {
+    const text = await file.text();
+    const name = file.name.replace(/\.[^.]+$/, '');
+    let next: Transcript | null = null;
+    if (/^\uFEFF?WEBVTT/.test(text)) {
+      const rows = parseVtt(text);
+      if (rows.length > 0) next = buildTranscript(rows, { meeting: { title: name, host: 'file' }, method: 'import', adapter: 'vtt-file' });
+    } else {
+      const parsed: unknown = JSON.parse(text);
+      if (isTranscript(parsed)) {
+        next = parsed;
+      } else {
+        const rows = parseStreamJson(parsed);
+        if (rows) next = buildTranscript(rows, { meeting: { title: name, host: 'file' }, method: 'import', adapter: 'json-file' });
+      }
+    }
+    if (!next) throw new Error('not a transcript');
+    viewingSaved = null;
+    setModel(next);
+    if (tabId !== null) void send({ type: 'set-model', tabId, model: next });
+    setStatus(`Imported ${next.segments.length} lines from ${file.name}.`, 'good');
+  } catch {
+    setStatus('The file is not a WebVTT transcript or a transcript JSON file.', 'error');
+  }
+}
+
+/** Shows the access notice one time. Resolves true when the user accepts it. */
+function confirmNotice(): Promise<boolean> {
+  if (settings.noticeAccepted) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    clear(notice);
+    const done = (accepted: boolean): void => {
+      notice.hidden = true;
+      if (accepted) void saveSettings({ noticeAccepted: true }).then((next) => (settings = next));
+      resolve(accepted);
+    };
+    notice.append(
+      el('p', { text: policy.noticeText || DEFAULT_NOTICE }),
+      el('div', { class: 'row' }, [
+        el('button', { class: 'primary', text: 'I understand', on: { click: () => done(true) } }),
+        el('button', { text: 'Cancel', on: { click: () => done(false) } }),
+      ]),
+    );
+    notice.hidden = false;
+    notice.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+async function runExport(action: 'copy' | 'download'): Promise<void> {
+  if (!current || policy.exportDisabled) return;
+  if (!(await confirmNotice())) return;
+  const { rendered, prepared } = current;
+  if (prepared.transcript.segments.length === 0) {
+    setStatus('The filter leaves no lines to export.', 'error');
+    return;
+  }
+  if (action === 'download') {
+    downloadRendered(rendered);
+    setStatus(`Saved ${rendered.filename}.`, 'good');
+    return;
+  }
+  if (policy.clipboardDisabled || rendered.binary) return;
+  const ok = await copyText(rendered.data as string);
+  setStatus(
+    ok ? `Copied ${prepared.transcript.segments.length} lines as ${getExporter(rendered.format).label}.` : 'The browser refused the copy. Select Copy again, or use Download.',
+    ok ? 'good' : 'error',
+  );
+}
+
+function timeFilter(input: HTMLInputElement): number | null {
+  const value = input.value.trim();
+  if (!value) return null;
+  return parseTimestamp(value)?.ms ?? null;
+}
+
+// --- Wiring -----------------------------------------------------------------
+
+captureButton.addEventListener('click', () => void runCapture(false));
+searchPageButton.addEventListener('click', () => void runCapture(true));
+stopButton.addEventListener('click', () => tabId !== null && void send({ type: 'cancel', tabId }));
+importButton.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files?.[0];
+  if (file) void importFile(file);
+  fileInput.value = '';
+});
+formatSelect.addEventListener('change', () => {
+  format = formatSelect.value as FormatId;
+  void persist({ defaultFormat: format });
+});
+timestampsCheck.addEventListener('change', () => void persist({ timestamps: timestampsCheck.checked }));
+headerCheck.addEventListener('change', () => void persist({ header: headerCheck.checked }));
+mergeCheck.addEventListener('change', () => void persist({ merge: mergeCheck.checked }));
+emailCheck.addEventListener('change', () => void persist({ redactEmail: emailCheck.checked }));
+phoneCheck.addEventListener('change', () => void persist({ redactPhone: phoneCheck.checked }));
+anonymizeCheck.addEventListener('change', () => void persist({ anonymize: anonymizeCheck.checked }));
+for (const input of [fromInput, toInput, searchInput]) {
+  input.addEventListener('input', () => {
+    filter = { ...filter, fromMs: timeFilter(fromInput), toMs: timeFilter(toInput), query: searchInput.value };
+    schedulePreview();
+  });
+}
+saveLibraryButton.addEventListener('click', () => void saveCurrentToLibrary());
+copyButton.addEventListener('click', () => void runExport('copy'));
+downloadButton.addEventListener('click', () => void runExport('download'));
+
+chrome.runtime.onMessage.addListener((message: { type?: string; tabId?: number; live?: boolean; progress?: CaptureProgress }, sender) => {
+  if (message.type === 'model-updated' && message.tabId === tabId) void refreshFromTab(message.live === true);
+  if (message.type === 'progress' && message.progress && sender.tab?.id === tabId) {
+    const { fraction, rows, expected } = message.progress;
+    progressFill.style.width = `${Math.round(fraction * 100)}%`;
+    setStatus(`Reading the transcript: ${rows}${expected ? ` of ${expected}` : ''} lines`);
+  }
+  return false;
+});
+chrome.tabs.onActivated.addListener(() => void refreshFromTab());
+onStoreChanged(() => {
+  void Promise.all([loadSettings(), loadPolicy()]).then(([nextSettings, nextPolicy]) => {
+    settings = nextSettings;
+    policy = nextPolicy;
+    renderControls();
+    renderSavedBanner();
+    schedulePreview();
+    void renderLibrary();
+  });
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (LIBRARY_INDEX_KEY in changes) void renderLibrary();
+  // Bookmarks from a side panel in another window.
+  // The new value of the change, not a new read: a read could return an older state.
+  const key = annotationsId === null ? null : annotationsKey(annotationsId);
+  if (key && key in changes && annotationsReady) {
+    const loaded = sanitizeAnnotations(changes[key]?.newValue);
+    if (JSON.stringify(loaded) !== JSON.stringify(annotations)) {
+      annotations = loaded;
+      schedulePreview();
+    }
+  }
+});
+
+const app = document.getElementById('app');
+app?.append(
+  title,
+  stats,
+  el('div', { class: 'row' }, [captureButton, searchPageButton, importButton, stopButton, fileInput]),
+  progressBar,
+  status,
+  savedBanner,
+  warnings,
+  conversationSection,
+  librarySection,
+  el('h2', { text: 'Format' }),
+  el('div', { class: 'stack' }, [
+    formatSelect,
+    el('div', { class: 'row' }, [check(timestampsCheck, 'Timestamps'), check(headerCheck, 'Header'), check(mergeCheck, 'Join lines of one speaker')]),
+  ]),
+  el('h2', { text: 'Filter the export' }),
+  el('div', { class: 'stack' }, [el('div', { class: 'row spread' }, [fromInput, toInput]), searchInput]),
+  el('h2', { text: 'Speakers' }),
+  el('table', { class: 'speakers' }, [speakersBody]),
+  el('h2', { text: 'Privacy' }),
+  el('div', { class: 'row' }, [check(emailCheck, 'Remove email addresses'), check(phoneCheck, 'Remove phone numbers'), check(anonymizeCheck, 'Hide speaker names')]),
+  el('h2', { text: 'Preview' }),
+  preview,
+  counts,
+  notice,
+  el('div', { class: 'row' }, [copyButton, downloadButton, saveLibraryButton]),
+  el('details', {}, [
+    el('summary', { text: 'Diagnostics' }),
+    el('p', { class: 'quiet small', text: 'This report has no transcript text and no names. Send it when you report a problem.' }),
+    diagnostics,
+    el('div', { class: 'row' }, [
+      el('button', {
+        text: 'Copy diagnostics',
+        on: { click: () => void copyText(diagnostics.textContent ?? '').then((ok) => setStatus(ok ? 'Copied the diagnostics.' : 'The browser refused the copy.', ok ? 'good' : 'error')) },
+      }),
+      el('button', { text: 'Options', on: { click: () => void chrome.runtime.openOptionsPage() } }),
+    ]),
+  ]),
+);
+
+void (async () => {
+  [settings, policy] = await Promise.all([loadSettings(), loadPolicy()]);
+  renderControls();
+  await refreshFromTab();
+  await renderLibrary();
+})();
+
+// The live mark goes away when no new lines arrive.
+setInterval(renderLiveMark, 2000);

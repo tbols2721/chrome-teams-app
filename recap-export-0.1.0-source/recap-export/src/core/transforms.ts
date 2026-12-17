@@ -1,0 +1,184 @@
+// Pure functions that take a transcript and return a new transcript.
+// They run after capture and before export.
+
+import type { Segment, Transcript } from './model';
+import { speakerName } from './model';
+
+export const REDACTED = '[REDACTED]';
+
+const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const PHONE_RE = /(?<![\w.])\+?\d[\d\s().-]{5,18}\d(?![\w])/g;
+
+export interface RedactionRules {
+  email: boolean;
+  phone: boolean;
+  /** Regular expression sources. Invalid sources are reported, not used. */
+  custom: string[];
+}
+
+export interface RedactionResult {
+  transcript: Transcript;
+  count: number;
+  invalid: string[];
+}
+
+function clone(transcript: Transcript): Transcript {
+  return structuredClone(transcript);
+}
+
+/** Renames speakers. With anonymize, each speaker becomes "Speaker N". */
+export function applyAliases(
+  transcript: Transcript,
+  aliases: Record<string, string>,
+  anonymize: boolean,
+): Transcript {
+  const result = clone(transcript);
+  result.speakers = result.speakers.map((speaker, index) => {
+    if (anonymize) return { ...speaker, name: `Speaker ${index + 1}` };
+    const alias = aliases[speaker.name]?.trim();
+    return alias ? { ...speaker, name: alias } : speaker;
+  });
+  return result;
+}
+
+/** Replaces email addresses, phone numbers, and custom patterns in the text. */
+export function applyRedaction(transcript: Transcript, rules: RedactionRules): RedactionResult {
+  const result = clone(transcript);
+  const invalid: string[] = [];
+  const patterns: RegExp[] = [];
+  if (rules.email) patterns.push(EMAIL_RE);
+  for (const source of rules.custom) {
+    const trimmed = source.trim();
+    if (!trimmed) continue;
+    try {
+      patterns.push(new RegExp(trimmed, 'giu'));
+    } catch {
+      invalid.push(trimmed);
+    }
+  }
+
+  let count = 0;
+  const redact = (text: string): string => {
+    let output = text;
+    for (const pattern of patterns) {
+      pattern.lastIndex = 0;
+      output = output.replace(pattern, (match) => {
+        if (match.length === 0) return match;
+        count += 1;
+        return REDACTED;
+      });
+    }
+    if (rules.phone) {
+      output = output.replace(PHONE_RE, (match) => {
+        const digits = match.replace(/\D/g, '').length;
+        if (digits < 7 || digits > 15) return match;
+        count += 1;
+        return REDACTED;
+      });
+    }
+    return output;
+  };
+
+  for (const segment of result.segments) segment.text = redact(segment.text);
+  result.notes = result.notes.map(redact);
+  result.tasks = result.tasks.map(redact);
+  return { transcript: result, count, invalid };
+}
+
+export interface ViewFilter {
+  /** Speaker ids to keep. Null keeps all speakers. */
+  speakers: string[] | null;
+  fromMs: number | null;
+  toMs: number | null;
+  /** Case-insensitive text search. Empty text keeps all segments. */
+  query: string;
+}
+
+export const NO_FILTER: ViewFilter = { speakers: null, fromMs: null, toMs: null, query: '' };
+
+/** Keeps the segments that agree with the filter, and renumbers them. */
+export function filterTranscript(transcript: Transcript, filter: ViewFilter): Transcript {
+  const result = clone(transcript);
+  const allowed = filter.speakers ? new Set(filter.speakers) : null;
+  const query = filter.query.trim().toLowerCase();
+  const kept: Segment[] = [];
+  for (const segment of result.segments) {
+    if (allowed && !allowed.has(segment.speaker)) continue;
+    if (filter.fromMs !== null && (segment.startMs === null || segment.startMs < filter.fromMs)) continue;
+    if (filter.toMs !== null && (segment.startMs === null || segment.startMs > filter.toMs)) continue;
+    if (query && !segment.text.toLowerCase().includes(query)) continue;
+    // The key keeps the identity of the line (for bookmarks) when "i" changes.
+    kept.push({ ...segment, key: segment.key ?? `i${segment.i}`, i: kept.length });
+  }
+  result.segments = kept;
+  const used = new Set(kept.map((segment) => segment.speaker));
+  result.speakers = result.speakers.filter((speaker) => used.has(speaker.id));
+  return result;
+}
+
+export interface Block {
+  speaker: string;
+  startMs: number | null;
+  endMs: number | null;
+  text: string;
+}
+
+/** Joins consecutive segments from the same speaker name into one block. */
+/** A block of one speaker starts a new paragraph after this much time or text. */
+const MERGE_MAX_MS = 60_000;
+const MERGE_MAX_CHARS = 1200;
+
+export function mergeConsecutive(transcript: Transcript): Block[] {
+  const blocks: Block[] = [];
+  for (const segment of transcript.segments) {
+    const name = speakerName(transcript, segment.speaker);
+    const last = blocks[blocks.length - 1];
+    const long =
+      last !== undefined &&
+      (last.text.length + segment.text.length > MERGE_MAX_CHARS ||
+        (last.startMs !== null && segment.startMs !== null && segment.startMs - last.startMs > MERGE_MAX_MS));
+    if (last && last.speaker === name && !long) {
+      last.text = `${last.text} ${segment.text}`;
+      last.endMs = segment.endMs ?? last.endMs;
+    } else {
+      blocks.push({ speaker: name, startMs: segment.startMs, endMs: segment.endMs, text: segment.text });
+    }
+  }
+  return blocks;
+}
+
+/** One block for each segment, with no merge. */
+export function toBlocks(transcript: Transcript): Block[] {
+  return transcript.segments.map((segment) => ({
+    speaker: speakerName(transcript, segment.speaker),
+    startMs: segment.startMs,
+    endMs: segment.endMs,
+    text: segment.text,
+  }));
+}
+
+export interface SpeakerStats {
+  id: string;
+  name: string;
+  segments: number;
+  words: number;
+  talkMs: number;
+}
+
+/** Segment count, word count, and talk time for each speaker. */
+export function speakerStats(transcript: Transcript): SpeakerStats[] {
+  const stats = new Map<string, SpeakerStats>();
+  for (const speaker of transcript.speakers) {
+    stats.set(speaker.id, { id: speaker.id, name: speaker.name, segments: 0, words: 0, talkMs: 0 });
+  }
+  for (const segment of transcript.segments) {
+    const entry = stats.get(segment.speaker);
+    if (!entry) continue;
+    entry.segments += 1;
+    entry.words += segment.text.split(' ').filter((word) => word.length > 0).length;
+    if (segment.startMs !== null && segment.endMs !== null && segment.endMs > segment.startMs) {
+      entry.talkMs += segment.endMs - segment.startMs;
+    }
+  }
+  return [...stats.values()];
+}

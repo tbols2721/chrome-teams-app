@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Weekly sync | Microsoft Teams</title>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #1f1f1f; color: #fff; }
+  [data-tid="closed-caption-renderer-wrapper"] { position: fixed; left: 0; right: 0; bottom: 0; height: 220px; background: #000; overflow: auto; }
+</style>
+</head>
+<body>
+<!--
+  A synthetic meeting with live captions. The structure copies the Teams live
+  caption elements of December 2026 without the generated class names. The
+  script speaks LINES lines: each line grows word by word, the list keeps at
+  most 8 lines, and the caption container is replaced one time in the middle.
+  window.mockDone is true when the last line is final.
+  The page has a Leave button while the call runs; window.mockEndCall()
+  removes it and the captions. With cc=off, the captions start only when the
+  page gets the Teams shortcut Alt+Shift+C.
+-->
+<main><p>Waiting for others to join...</p><button id="hangup-button" aria-label="Leave">Leave</button></main>
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const LINES = Number(params.get('lines') || 30);
+  const STEP_MS = Number(params.get('step') || 15);
+  const SPEAKERS = ['Avery Stone', 'Blake Rivers'];
+  const CAPTIONS_OFF = params.get('cc') === 'off';
+  window.mockEndCall = () => {
+    document.getElementById('hangup-button')?.remove();
+    document.querySelector('[data-tid="closed-caption-renderer-wrapper"]')?.remove();
+  };
+  window.mockLine = (index) => `Caption line ${index + 1}, said by the speaker in this test.`;
+
+  function region() {
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('data-tid', 'closed-caption-renderer-wrapper');
+    wrapper.setAttribute('aria-label', 'Live Captions');
+    const list = document.createElement('div');
+    list.setAttribute('data-tid', 'closed-caption-v2-virtual-list-content');
+    wrapper.append(list);
+    document.body.append(wrapper);
+    return list;
+  }
+
+  function item(speaker, text) {
+    const outer = document.createElement('div');
+    outer.innerHTML =
+      '<div class="fui-ChatMessageCompact"><div><div data-tid="closed-captions-v2-items-renderer"></div></div>' +
+      '<div><div><div><span><span dir="auto" data-tid="author"></span></span></div>' +
+      '<div><span dir="auto" data-tid="closed-caption-text"></span></div></div></div></div>';
+    outer.querySelector('[data-tid="author"]').textContent = speaker;
+    const span = outer.querySelector('[data-tid="closed-caption-text"]');
+    span.textContent = text;
+    return { outer, span };
+  }
+
+  let list = null;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  window.mockDone = false;
+  const captionsOn = new Promise((resolve) => {
+    if (!CAPTIONS_OFF) return resolve();
+    document.addEventListener('keydown', function listen(event) {
+      if (event.altKey && event.shiftKey && event.code === 'KeyC') {
+        document.removeEventListener('keydown', listen);
+        resolve();
+      }
+    });
+  });
+  (async () => {
+    await captionsOn;
+    list = region();
+    const notice = document.createElement('div');
+    notice.setAttribute('data-tid', 'closed-captions-v2-event-message');
+    notice.textContent = 'Captions will be shown in English (US).';
+    list.append(notice);
+    await wait(300);
+    for (let index = 0; index < LINES; index += 1) {
+      const words = window.mockLine(index).split(' ');
+      const { outer, span } = item(SPEAKERS[index % 2], words[0]);
+      list.append(outer);
+      while (list.children.length > 8) list.firstElementChild.remove();
+      for (let count = 2; count <= words.length; count += 1) {
+        await wait(STEP_MS);
+        span.textContent = words.slice(0, count).join(' ');
+      }
+      if (index === Math.floor(LINES / 2)) {
+        // Teams replaces the container, for example when transcription starts.
+        const kept = [...list.querySelectorAll('[data-tid="closed-caption-text"]')].map((element) => ({
+          speaker: element.closest('.fui-ChatMessageCompact').querySelector('[data-tid="author"]').textContent,
+          text: element.textContent,
+        }));
+        list.parentElement.remove();
+        list = region();
+        for (const line of kept) list.append(item(line.speaker, line.text).outer);
+      }
+      await wait(STEP_MS * 2);
+    }
+    window.mockDone = true;
+  })();
+
+  // A second meeting in the same tab, right after the first one ended.
+  window.mockNextMeeting = async (count) => {
+    window.mockDone = false;
+    const leave = document.createElement('button');
+    leave.id = 'hangup-button';
+    leave.textContent = 'Leave';
+    document.querySelector('main').append(leave);
+    await wait(300);
+    list = region();
+    for (let index = 0; index < count; index += 1) {
+      const { outer } = item('Casey Moss', `Second meeting line ${index + 1}, a new topic.`);
+      list.append(outer);
+      await wait(STEP_MS * 4);
+    }
+    window.mockDone = true;
+  };
+})();
+</script>
+</body>
+</html>

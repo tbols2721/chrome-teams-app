@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Design review | Microsoft Teams</title>
+    <style>
+      body { margin: 0; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; background: #f5f5f5; }
+      main { display: grid; grid-template-columns: 1fr 420px; gap: 16px; padding: 16px; height: 100vh; box-sizing: border-box; }
+      .video { background: #1f1f1f; color: #ddd; display: grid; place-items: center; border-radius: 8px; }
+      .transcript-pane { background: #fff; border: 1px solid #d1d1d1; border-radius: 8px; padding: 8px; }
+      .ms-List-cell, .r { padding: 6px 8px; box-sizing: border-box; }
+      .itemDisplayName-123, .r b { font-weight: 600; margin-right: 8px; }
+      .baseTimestamp-77, .r i { color: #616161; font-style: normal; }
+      .a { display: inline-block; width: 24px; height: 24px; line-height: 24px; margin-right: 6px; border-radius: 50%; background: #e0e0f8; text-align: center; font-size: 11px; }
+      .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+      p { margin: 2px 0 0; }
+    </style>
+  </head>
+  <body>
+    <!--
+      A mock meeting recap page for tests. All content is synthetic.
+      Query parameters: ?count=500&layout=stream|generic&async=30
+    -->
+    <main role="main">
+      <div class="video">Mock recording</div>
+      <div id="slot"></div>
+    </main>
+    <script src="mock-list.js"></script>
+    <script>
+      const query = new URLSearchParams(location.search);
+      const built = buildMockTranscript(document, {
+        count: Number(query.get('count') || 500),
+        layout: query.get('layout') || 'stream',
+        asyncMs: Number(query.get('async') || 0),
+      });
+      document.getElementById('slot').append(built.pane);
+    </script>
+  </body>
+</html>

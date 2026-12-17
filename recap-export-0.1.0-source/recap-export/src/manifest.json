@@ -1,0 +1,65 @@
+{
+  "manifest_version": 3,
+  "name": "Recap Export",
+  "version": "0.3.0",
+  "description": "Export Microsoft Teams meeting transcripts to text, Markdown, WebVTT, SRT, JSON, CSV, and Word. All processing is local.",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "Recap Export",
+    "default_popup": "popup/index.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png"
+    }
+  },
+  "background": {
+    "service_worker": "background/worker.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/index.html"
+  },
+  "options_ui": {
+    "page": "options/index.html",
+    "open_in_tab": true
+  },
+  "permissions": ["storage", "unlimitedStorage", "sidePanel", "scripting"],
+  "optional_permissions": ["notifications"],
+  "host_permissions": ["https://teams.microsoft.com/*", "https://teams.cloud.microsoft/*"],
+  "optional_host_permissions": [
+    "https://gov.teams.microsoft.us/*",
+    "https://dod.teams.microsoft.us/*",
+    "https://*.sharepoint.com/*",
+    "https://*.sharepoint.us/*",
+    "https://*.sharepoint-mil.us/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://teams.microsoft.com/*", "https://teams.cloud.microsoft/*"],
+      "js": ["content/main.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "storage": {
+    "managed_schema": "managed-schema.json"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'"
+  },
+  "commands": {
+    "copy-transcript": {
+      "suggested_key": { "default": "Alt+Shift+Y" },
+      "description": "Copy the transcript in the default format"
+    },
+    "download-transcript": {
+      "suggested_key": { "default": "Alt+Shift+D" },
+      "description": "Download the transcript in the default format"
+    }
+  }
+}

@@ -1,0 +1,733 @@
+// The content script. It is the only part of the extension that reads the Teams page.
+
+import { checkCompleteness } from '../core/completeness';
+import { getExporter } from '../core/exporters';
+import { buildTranscript, type RawRow, type Transcript } from '../core/model';
+import { parseTranscriptPayload } from '../core/parsers';
+import { prepare, renderExport } from '../core/pipeline';
+import {
+  allowedFormats,
+  captionCaptureOn,
+  DEFAULT_NOTICE,
+  libraryOn,
+  DEFAULT_POLICY,
+  DEFAULT_SETTINGS,
+  networkCaptureOn,
+  resolveFormat,
+  type Policy,
+  type Settings,
+} from '../core/settings';
+import { copyText, downloadRendered } from '../shared/actions';
+import { send, type CaptureResponse, type ContentRequest, type FrameState, type QuickAction } from '../shared/messages';
+import { loadPolicy, loadSettings, onStoreChanged, saveSettings } from '../shared/store';
+import { findPanel, type FoundPanel } from './adapters';
+import { captureRows } from './capture';
+import { CaptionRecorder, isCaptionSnapshot, type CaptionSnapshot } from './captions';
+import { localIso } from '../core/time';
+import { keywordMatcher, transcriptId } from '../core/library';
+import { loadAnnotations } from '../shared/library';
+import { captionAreaPresent, inCall, turnOnCaptions } from './meeting';
+import { readMeetingMeta } from './meta';
+import { Widget } from './widget';
+
+const DETECT_MIN_INTERVAL_MS = 1200;
+const CAPTION_SCAN_INTERVAL_MS = 300;
+const CAPTION_SAVE_INTERVAL_MS = 3000;
+/** The side panel shows the captions live. It gets the lines at most one time in this interval. */
+const CAPTION_LIVE_INTERVAL_MS = 1000;
+/** A saved caption recording older than this is not restored after a page load. */
+const CAPTION_RESTORE_MAX_AGE_MS = 12 * 3_600_000;
+/** Captions that come back after this long with no captions are a new meeting. */
+const NEW_MEETING_GAP_MS = 10 * 60_000;
+/** The library copy is saved at most one time in this interval while the captions change. */
+const LIBRARY_SAVE_INTERVAL_MS = 15_000;
+const MEETING_CHECK_INTERVAL_MS = 2000;
+/** In a call with no captions for this long: the warning shows. */
+const CAPTIONS_OFF_GRACE_MS = 5000;
+/** The call controls are gone for this long: the meeting ended. */
+const CALL_END_GRACE_MS = 4000;
+/** With no call controls found (a Teams change), captions gone for this long end the meeting. */
+const NO_CALL_END_MS = 120_000;
+const KEYWORD_LOOKBACK_LINES = 12;
+const CAPTION_WARNING =
+  'Recorded from live captions: the lines are what the captions showed while this tab was open, and each time is when the line first appeared.';
+
+let settings: Settings = DEFAULT_SETTINGS;
+let policy: Policy = DEFAULT_POLICY;
+let panel: FoundPanel | null = null;
+let networkRows: RawRow[] | null = null;
+let abort: AbortController | null = null;
+let widget: Widget | null = null;
+let lastReport = '';
+let detectTimer: ReturnType<typeof setTimeout> | undefined;
+let lastDetect = 0;
+const recorder = new CaptionRecorder();
+let captionsLive = false;
+let captionTimer: ReturnType<typeof setTimeout> | undefined;
+let lastCaptionScan = 0;
+let captionSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let captionLiveTimer: ReturnType<typeof setTimeout> | undefined;
+let captionsAbsentSince = 0;
+/** The recording of an earlier meeting in this tab, until the user saves or deletes it. */
+let previousRecording: CaptionSnapshot | null = null;
+let librarySaveTimer: ReturnType<typeof setTimeout> | undefined;
+let meetingTimer: ReturnType<typeof setInterval> | undefined;
+/** Call controls were in the page since the last meeting end. */
+let callSeen = false;
+let callGoneSince = 0;
+let captionsOffSince = 0;
+let captionsOffShown = false;
+let captionsOffDismissed = false;
+let turningOn = false;
+/** The end of this recording was handled. New lines set it back. */
+let endHandled = false;
+/** Lines below this id were recorded before this copy started. They do not start alerts. */
+let alertFloor = 0;
+const alerted = new Map<number, Set<string>>();
+let matcher: { key: string; match: (text: string) => string[] } | null = null;
+const isTop = window === window.top;
+
+function frameState(): FrameState {
+  return {
+    found: panel !== null,
+    adapter: panel?.adapter.id ?? null,
+    network: networkCaptureOn(settings, policy) && networkRows !== null,
+    captions: captionCaptureOn(settings, policy) ? recorder.count : 0,
+  };
+}
+
+function ensureWidget(): Widget {
+  if (!widget) {
+    widget = new Widget(
+      {
+        onCopy: () => void runQuick('copy'),
+        onDownload: () => void runQuick('download'),
+        onPreview: () => {
+          // sidePanel.open needs the user gesture, so this message goes first.
+          void send({ type: 'open-panel' });
+          void capture().catch((error: unknown) => widget?.setStatus(messageOf(error), 'error'));
+        },
+        onCancel: () => abort?.abort(),
+        onCaptionsPause: () => {
+          recorder.setPaused(!recorder.isPaused);
+          scanCaptions();
+          saveCaptionsNow();
+          report();
+        },
+        onCaptionsClear: () => {
+          // Clear deletes the lines, also the library copy.
+          if (recorder.count > 0) void send({ type: 'library-delete', ids: [transcriptId(captionModel())] });
+          clearTimeout(librarySaveTimer);
+          librarySaveTimer = undefined;
+          recorder.clear();
+          clearTimeout(captionSaveTimer);
+          captionSaveTimer = undefined;
+          void send({ type: 'captions-clear' });
+          widget?.setStatus('The recorded caption lines are deleted. New lines are recorded.');
+          report();
+        },
+        onPreviousDownload: () => {
+          const snapshot = previousRecording;
+          if (snapshot) void runQuick('download', () => captionModel(snapshot));
+        },
+        onPreviousDelete: () => {
+          if (previousRecording) void send({ type: 'library-delete', ids: [transcriptId(captionModel(previousRecording))] });
+          previousRecording = null;
+          void send({ type: 'captions-save', snapshot: null, previous: true });
+          widget?.setStatus('The earlier recording is deleted.');
+          report();
+        },
+        onTurnOnCaptions: () => void captionsOn(),
+        onDismissCaptionsOff: () => {
+          captionsOffDismissed = true;
+          captionsOffShown = false;
+          report();
+        },
+      },
+      !policy.clipboardDisabled,
+    );
+  }
+  return widget;
+}
+
+function report(): void {
+  const state = frameState();
+  const text = JSON.stringify(state);
+  if (text !== lastReport) {
+    lastReport = text;
+    void send({ type: 'panel-state', state });
+  }
+  const captionsOn = captionCaptureOn(settings, policy);
+  const visible =
+    (state.found || (captionsOn && (state.captions > 0 || captionsLive || previousRecording !== null || captionsOffShown))) &&
+    settings.showWidget &&
+    !policy.exportDisabled;
+  if (visible) {
+    const current = ensureWidget();
+    current.lockCopy(policy.clipboardDisabled);
+    current.setCaptions(captionsOn ? recorder.count : 0, recorder.isPaused, captionsOn && captionsLive);
+    current.setPrevious(captionsOn && previousRecording ? previousRecording.lines.length : 0);
+    current.setCaptionsOff(captionsOn && captionsOffShown, turningOn);
+    current.show();
+  } else {
+    widget?.hide();
+  }
+}
+
+function panelIsLive(found: FoundPanel): boolean {
+  return found.root.isConnected && found.root.getClientRects().length > 0;
+}
+
+function detect(): void {
+  if (abort) return;
+  lastDetect = Date.now();
+  if (!panel || !panelIsLive(panel)) {
+    panel = findPanel(document, settings.customSelectors);
+  }
+  report();
+}
+
+function scheduleDetect(): void {
+  if (detectTimer !== undefined) return;
+  const wait = Math.max(400, DETECT_MIN_INTERVAL_MS - (Date.now() - lastDetect));
+  detectTimer = setTimeout(() => {
+    detectTimer = undefined;
+    detect();
+  }, wait);
+}
+
+/** Reads the live captions. A mutation in the page calls it, at most one time in each interval. */
+function scanCaptions(): void {
+  lastCaptionScan = Date.now();
+  if (!captionCaptureOn(settings, policy)) return;
+  const live = CaptionRecorder.present(document);
+  if (!live) {
+    if (captionsLive) captionsAbsentSince = Date.now();
+  } else if (!captionsLive && endHandled && recorder.count > 0) {
+    // The meeting of this recording ended: these captions are the next meeting.
+    startNewMeeting();
+  } else if (!captionsLive && captionsAbsentSince > 0 && Date.now() - captionsAbsentSince > NEW_MEETING_GAP_MS) {
+    startNewMeeting();
+  }
+  // The call controls are there while captions show. The timer can miss a short call.
+  if (isTop && live && !callSeen && inCall(document)) {
+    callSeen = true;
+    callGoneSince = 0;
+  }
+  const changed = live && recorder.scan(document);
+  if (changed && recorder.count > 0 && !recorder.meetingTitle) recorder.setTitle(readMeetingMeta(document).title);
+  if (changed || live !== captionsLive) {
+    captionsLive = live;
+    report();
+  }
+  if (changed) {
+    endHandled = false;
+    scheduleCaptionSave();
+    scheduleLibrarySave();
+    scheduleLivePush();
+    checkKeywords();
+  }
+}
+
+/**
+ * Keeps the recording in the library, so it outlives the browser session. A
+ * save after the end (the tab closes) keeps the meeting marked as ended.
+ */
+function saveToLibrary(ended = endHandled): void {
+  clearTimeout(librarySaveTimer);
+  librarySaveTimer = undefined;
+  if (recorder.count === 0 || !libraryOn(settings, policy) || !contextValid()) return;
+  void send({ type: 'library-save', model: captionModel(), ended });
+}
+
+function scheduleLibrarySave(): void {
+  if (librarySaveTimer !== undefined || !libraryOn(settings, policy)) return;
+  librarySaveTimer = setTimeout(() => saveToLibrary(), LIBRARY_SAVE_INTERVAL_MS);
+}
+
+/** A desktop alert and a widget message when a new line has a keyword. */
+function checkKeywords(): void {
+  const keywords = settings.alertKeywords;
+  if (keywords.length === 0) return;
+  const key = JSON.stringify(keywords);
+  if (matcher?.key !== key) matcher = { key, match: keywordMatcher(keywords) };
+  for (const line of recorder.recentLines(KEYWORD_LOOKBACK_LINES)) {
+    if (line.early || line.id < alertFloor) continue;
+    const done = alerted.get(line.id) ?? new Set<string>();
+    const found = matcher.match(line.text).filter((keyword) => !done.has(keyword.toLowerCase()));
+    if (found.length === 0) continue;
+    for (const keyword of found) done.add(keyword.toLowerCase());
+    alerted.set(line.id, done);
+    const speaker = line.speaker || 'Someone';
+    void send({ type: 'keyword-alert', keywords: found, speaker, text: line.text, title: recorder.meetingTitle });
+    widget?.setStatus(`Alert: ${speaker} said "${found.join('", "')}".`, 'good');
+  }
+  if (alerted.size > 500) {
+    for (const id of [...alerted.keys()].slice(0, alerted.size - 500)) alerted.delete(id);
+  }
+}
+
+/** The call state, the captions-off warning, and the end of the meeting. Top frame only. */
+function checkMeeting(): void {
+  if (!contextValid()) {
+    shutDown();
+    return;
+  }
+  const now = Date.now();
+  const calling = inCall(document);
+  if (calling) {
+    callSeen = true;
+    callGoneSince = 0;
+  } else if (callSeen && callGoneSince === 0) {
+    callGoneSince = now;
+  }
+
+  const captionsOnNow = captionCaptureOn(settings, policy);
+  // A caption area that the recorder cannot read is not "captions off".
+  if (calling && !captionsLive && captionsOnNow && !captionAreaPresent(document)) {
+    if (captionsOffSince === 0) captionsOffSince = now;
+  } else {
+    captionsOffSince = 0;
+  }
+  const warn =
+    settings.warnCaptionsOff && !captionsOffDismissed && captionsOffSince > 0 && now - captionsOffSince >= CAPTIONS_OFF_GRACE_MS;
+  if (warn !== captionsOffShown) {
+    captionsOffShown = warn;
+    report();
+  }
+
+  const callEnded = callSeen && callGoneSince > 0 && now - callGoneSince >= CALL_END_GRACE_MS;
+  const captionsGone = !callSeen && !captionsLive && captionsAbsentSince > 0 && now - captionsAbsentSince >= NO_CALL_END_MS;
+  if (callEnded) {
+    callSeen = false;
+    callGoneSince = 0;
+    captionsOffDismissed = false;
+  }
+  if ((callEnded || captionsGone) && !endHandled && recorder.count > 0 && !captionsLive) meetingEnded();
+}
+
+/** The meeting is over: save the recording, and download it when the user asked for that. */
+function meetingEnded(): void {
+  endHandled = true;
+  saveCaptionsNow();
+  saveToLibrary(true);
+  const lines = recorder.count;
+  const where = libraryOn(settings, policy)
+    ? 'in Saved meetings in the side panel'
+    : 'in this tab until the browser closes';
+  ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are saved ${where}.`, 'good');
+  report();
+  if (settings.downloadOnEnd && !policy.exportDisabled) {
+    if (settings.noticeAccepted) {
+      const model = captionModel();
+      void runQuick('download', () => model);
+    } else {
+      widget?.setStatus('The meeting ended. Select Download one time to accept the notice; later meetings download by themselves.');
+    }
+  }
+}
+
+async function captionsOn(): Promise<void> {
+  if (turningOn) return;
+  turningOn = true;
+  report();
+  let ok = false;
+  try {
+    ok = await turnOnCaptions(document);
+  } finally {
+    turningOn = false;
+  }
+  scanCaptions();
+  if (ok) {
+    captionsOffShown = false;
+    captionsOffSince = 0;
+    widget?.setStatus('Live captions are on. The recording started.', 'good');
+  } else {
+    widget?.setStatus('Teams did not turn on the captions. In the meeting, select More > Language and speech > Show live captions.', 'error');
+  }
+  report();
+}
+
+/**
+ * Captions came back after a long time with none: a new meeting in the same
+ * tab. Its lines must not go into the file of the earlier meeting, so the
+ * earlier lines become the "earlier recording" until the user saves or
+ * deletes them.
+ */
+function startNewMeeting(): void {
+  captionsAbsentSince = 0;
+  if (recorder.count === 0) return;
+  if (!endHandled) saveToLibrary(true);
+  previousRecording = recorder.snapshot();
+  void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
+  endHandled = false;
+  recorder.clear();
+  recorder.setPaused(false);
+  widget?.setStatus('A new meeting started. The earlier recording is kept until you save or delete it.');
+}
+
+/** Sends the captions to the side panel, which shows them as they arrive. */
+function scheduleLivePush(): void {
+  if (captionLiveTimer !== undefined) return;
+  captionLiveTimer = setTimeout(() => {
+    captionLiveTimer = undefined;
+    // A recap panel in this frame is the transcript. Do not replace it.
+    if (recorder.count > 0 && (captionsLive || !panel)) {
+      void send({ type: 'model-captured', model: captionModel(), live: true });
+    }
+  }, CAPTION_LIVE_INTERVAL_MS);
+}
+
+function scheduleCaptionScan(): void {
+  if (captionTimer !== undefined) return;
+  const wait = Math.max(0, CAPTION_SCAN_INTERVAL_MS - (Date.now() - lastCaptionScan));
+  captionTimer = setTimeout(() => {
+    captionTimer = undefined;
+    scanCaptions();
+  }, wait);
+}
+
+/** The recording with its end state, so a page load keeps both. */
+function currentSnapshot(): CaptionSnapshot {
+  return { ...recorder.snapshot(), ...(endHandled ? { ended: true } : {}) };
+}
+
+function saveCaptionsNow(): void {
+  clearTimeout(captionSaveTimer);
+  captionSaveTimer = undefined;
+  if (recorder.count > 0 && contextValid()) void send({ type: 'captions-save', snapshot: currentSnapshot() });
+}
+
+/** Keeps a copy in the service worker, so a page load in the meeting does not lose the lines. */
+function scheduleCaptionSave(): void {
+  if (captionSaveTimer !== undefined) return;
+  captionSaveTimer = setTimeout(saveCaptionsNow, CAPTION_SAVE_INTERVAL_MS);
+}
+
+async function restoreCaptions(adopted: CaptionSnapshot | null): Promise<void> {
+  if (!captionCaptureOn(settings, policy)) return;
+  const stored = await send<{ current: unknown; previous: unknown } | null>({ type: 'captions-load' });
+  if (isCaptionSnapshot(stored?.previous) && stored.previous.lines.length > 0) previousRecording = stored.previous;
+  // The copy of this script from before an update has the newest lines.
+  const saved = adopted && adopted.lines.length > 0 ? adopted : stored?.current;
+  if (!isCaptionSnapshot(saved) || saved.lines.length === 0) return;
+  if (Date.now() - saved.updatedAt > CAPTION_RESTORE_MAX_AGE_MS) return;
+  recorder.restore(saved);
+  endHandled = saved.ended === true;
+  // The captions were not on the page since the last change: the gap counts toward a new meeting.
+  captionsAbsentSince = saved.updatedAt;
+  if (adopted) saveCaptionsNow();
+}
+
+/** Restored lines were checked by the copy that recorded them. */
+function setAlertFloor(): void {
+  alertFloor = recorder.nextLineId;
+}
+
+function captionModel(snapshot?: CaptionSnapshot): Transcript {
+  let source = recorder;
+  if (snapshot) {
+    source = new CaptionRecorder();
+    source.restore(snapshot);
+  }
+  const start = source.startTime;
+  const warnings = [CAPTION_WARNING];
+  const early = source.earlyCount;
+  if (early > 0) {
+    warnings.push(`${early} lines were already on the screen when the recording started. They have no time.`);
+  }
+  if (source.wasPaused) warnings.push('The recording was paused. The lines from the pause are not in the transcript.');
+  if (source.hitLimit) warnings.push('The recording reached its line limit. Later lines are not in the transcript.');
+  return buildTranscript(source.rows(), {
+    meeting: {
+      title: source.meetingTitle || readMeetingMeta(document).title,
+      start: start > 0 ? localIso(start) : null,
+      host: location.host,
+    },
+    method: 'captions',
+    adapter: 'live-captions',
+    warnings,
+    complete: !source.hitLimit,
+    ...(start > 0 ? { recordingId: `rec-${start}` } : {}),
+  });
+}
+
+// The runtime object of this copy. A later copy can replace the global, so the
+// check must not read it again.
+const ownRuntime = chrome.runtime;
+
+/** False after the extension is reloaded or updated. The old script must then stop. */
+function contextValid(): boolean {
+  try {
+    return Boolean(ownRuntime?.id);
+  } catch {
+    return false;
+  }
+}
+
+let pageObserver: MutationObserver | null = null;
+
+function shutDown(): void {
+  pageObserver?.disconnect();
+  pageObserver = null;
+  clearTimeout(detectTimer);
+  clearTimeout(captionTimer);
+  clearTimeout(captionSaveTimer);
+  clearTimeout(captionLiveTimer);
+  clearTimeout(librarySaveTimer);
+  clearInterval(meetingTimer);
+  widget?.hide();
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Captures the transcript and builds the model. */
+async function capture(): Promise<Transcript> {
+  if (policy.exportDisabled) throw new Error('Your organization has disabled transcript export.');
+  if (abort) throw new Error('A capture is in progress.');
+
+  const meta = readMeetingMeta(document);
+  const meeting = { title: meta.title, start: meta.start, host: location.host };
+  let model: Transcript;
+
+  if (captionCaptureOn(settings, policy)) scanCaptions();
+  const hasCaptions = captionCaptureOn(settings, policy) && recorder.count > 0;
+
+  if (hasCaptions && (captionsLive || !panel)) {
+    // In a meeting the captions are the transcript. A recap panel wins after the meeting.
+    model = captionModel();
+  } else if (networkCaptureOn(settings, policy) && networkRows && networkRows.length > 0) {
+    model = buildTranscript(networkRows, { meeting, method: 'network', adapter: 'network-observer' });
+  } else {
+    const found = panel;
+    if (!found) throw new Error('No transcript panel is open on this page.');
+    abort = new AbortController();
+    widget?.setBusy(true);
+    let lastSent = 0;
+    try {
+      const result = await captureRows(found.adapter, found.root, {
+        signal: abort.signal,
+        onProgress: (progress) => {
+          widget?.setProgress(progress.fraction, progress.rows, progress.expected);
+          if (Date.now() - lastSent > 250) {
+            lastSent = Date.now();
+            void send({ type: 'progress', progress });
+          }
+        },
+      });
+      const check = checkCompleteness({
+        rows: result.rows,
+        expectedCount: result.expectedCount,
+        cancelled: result.cancelled,
+        hitLimit: result.hitLimit,
+      });
+      model = buildTranscript(result.rows, {
+        meeting,
+        method: 'dom',
+        adapter: found.adapter.id,
+        warnings: check.warnings,
+        complete: check.complete,
+      });
+    } finally {
+      abort = null;
+      widget?.setBusy(false);
+    }
+  }
+
+  const lines = model.segments.length;
+  if (lines === 0) {
+    widget?.setStatus('The capture found no transcript lines.', 'error');
+  } else if (model.capture.method === 'captions') {
+    widget?.setStatus(`Captured ${lines} caption lines.`, 'good');
+  } else if (model.capture.complete) {
+    widget?.setStatus(`Captured ${lines} lines.`, 'good');
+  } else {
+    widget?.setStatus(`Captured ${lines} lines. ${model.capture.warnings[0] ?? ''}`, 'error');
+  }
+  void send({ type: 'model-captured', model });
+  return model;
+}
+
+async function confirmNotice(current: Widget): Promise<boolean> {
+  if (settings.noticeAccepted) return true;
+  const accepted = await current.askNotice(policy.noticeText || DEFAULT_NOTICE);
+  if (accepted) settings = await saveSettings({ noticeAccepted: true });
+  return accepted;
+}
+
+/** Copy or download in the default format, from the widget or the popup. */
+async function runQuick(action: QuickAction, source?: () => Transcript): Promise<void> {
+  const current = ensureWidget();
+  current.reveal();
+  try {
+    if (policy.exportDisabled) throw new Error('Your organization has disabled transcript export.');
+    if (action === 'copy' && policy.clipboardDisabled) throw new Error('Your organization has disabled copy.');
+    if (!(await confirmNotice(current))) return;
+
+    let format = resolveFormat(settings.defaultFormat, policy);
+    if (action === 'copy' && format && getExporter(format).binary) {
+      format = allowedFormats(policy).find((id) => !getExporter(id).binary) ?? null;
+    }
+    if (!format) throw new Error('Your organization permits no export format.');
+
+    const model = source ? source() : await capture();
+    if (model.segments.length === 0) return;
+    // The bookmarks and notes from the side panel go into the file.
+    const annotations = await loadAnnotations(transcriptId(model)).catch(() => undefined);
+    const prepared = prepare(model, settings, policy, undefined, annotations);
+    const rendered = renderExport(prepared.transcript, format, settings);
+    const suffix = model.capture.complete ? '' : ' The transcript is not complete.';
+    const label = getExporter(format).label;
+
+    if (action === 'download') {
+      downloadRendered(rendered);
+      current.setStatus(`Saved ${rendered.filename}.${suffix}`, model.capture.complete ? 'good' : 'error');
+      return;
+    }
+
+    const text = rendered.data as string;
+    const done = (ok: boolean): void => {
+      if (ok) current.setStatus(`Copied ${model.segments.length} lines as ${label}.${suffix}`, model.capture.complete ? 'good' : 'error');
+    };
+    if (await copyText(text)) {
+      done(true);
+    } else {
+      current.setStatus('The transcript is ready. Select "Copy now".');
+      current.offerRetry(() => void copyText(text).then((ok) => (ok ? done(true) : current.setStatus('The browser refused the copy. Use Download.', 'error'))));
+    }
+  } catch (error) {
+    current.setStatus(messageOf(error), 'error');
+  }
+}
+
+function onPageMessage(event: MessageEvent): void {
+  if (event.source !== window || event.origin !== location.origin) return;
+  const data = event.data as { source?: unknown; type?: unknown; body?: unknown } | null;
+  if (!data || data.source !== 'recap-export' || data.type !== 'transcript-payload') return;
+  if (!networkCaptureOn(settings, policy) || typeof data.body !== 'string') return;
+  const rows = parseTranscriptPayload(data.body);
+  if (rows) {
+    networkRows = rows;
+    report();
+  }
+}
+
+/** Asks the network observer for a payload that the page loaded before this script started. */
+function requestPayload(): void {
+  if (!networkCaptureOn(settings, policy)) return;
+  try {
+    window.postMessage({ source: 'recap-export', type: 'payload-request' }, location.origin);
+  } catch {
+    // A frame with an opaque origin. The observer does not run there.
+  }
+}
+
+function onRequest(
+  message: ContentRequest,
+  _sender: chrome.runtime.MessageSender,
+  respond: (response: CaptureResponse | { ok: boolean }) => void,
+): boolean {
+  if (message.type === 'rx-cancel') {
+    abort?.abort();
+    return false;
+  }
+
+  const state = frameState();
+  let ready = state.found || state.network || state.captions > 0;
+  if (!ready && message.type === 'rx-capture' && message.force) {
+    // The user asked for a search that does not need a "transcript" marker in the page.
+    panel = findPanel(document, settings.customSelectors, true);
+    ready = panel !== null;
+    if (ready) report();
+  }
+  // A frame with no transcript does not answer. A different frame can have it.
+  if (!ready) return false;
+
+  if (message.type === 'rx-quick') {
+    void runQuick(message.action);
+    respond({ ok: true });
+    return false;
+  }
+  if (message.type === 'rx-capture') {
+    capture().then(
+      (model) => respond({ ok: true, model }),
+      (error: unknown) => respond({ ok: false, error: messageOf(error) }),
+    );
+    return true;
+  }
+  return false;
+}
+
+async function init(adopted: CaptionSnapshot | null): Promise<void> {
+  [settings, policy] = await Promise.all([loadSettings(), loadPolicy()]);
+  onStoreChanged(() => {
+    void Promise.all([loadSettings(), loadPolicy()]).then(([nextSettings, nextPolicy]) => {
+      const selectorsChanged = JSON.stringify(nextSettings.customSelectors) !== JSON.stringify(settings.customSelectors);
+      settings = nextSettings;
+      policy = nextPolicy;
+      if (selectorsChanged) panel = null;
+      detect();
+    });
+  });
+  window.addEventListener('message', onPageMessage);
+  requestPayload();
+  chrome.runtime.onMessage.addListener(onRequest);
+  // The saved captions load before the recorder starts, so the new lines come after them.
+  // The worker keeps one copy for each frame.
+  await restoreCaptions(adopted);
+  setAlertFloor();
+  // The last lines before the page closes or loads again.
+  window.addEventListener('pagehide', () => {
+    saveCaptionsNow();
+    saveToLibrary();
+  });
+  if (isTop) meetingTimer = setInterval(checkMeeting, MEETING_CHECK_INTERVAL_MS);
+  pageObserver = new MutationObserver((records) => {
+    if (!contextValid()) {
+      shutDown();
+      return;
+    }
+    // Caption text changes in place, so the recorder also needs text changes.
+    scheduleCaptionScan();
+    if (records.some((record) => record.type === 'childList')) scheduleDetect();
+  });
+  pageObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  detect();
+  scanCaptions();
+}
+
+// One page can get the script from the manifest, from a dynamic registration,
+// and from the worker after an install. Copies of one extension load share one
+// isolated world, so a global flag stops the second copy. A copy from before a
+// reload or an update has a dead context, so the flag holds a liveness check.
+// The flag also gives the recorded captions to the next copy: an update
+// clears the session storage, and the old copy can still read its own memory.
+interface LoadedFlag {
+  alive(): boolean;
+  captions?(): CaptionSnapshot | null;
+}
+const scope = globalThis as unknown as { recapExportLoaded?: boolean | LoadedFlag };
+const previous = scope.recapExportLoaded;
+const previousFlag = typeof previous === 'object' && previous !== null ? previous : null;
+// Version 0.1.0 set the flag to true. Its copy cannot be checked, and it is dead after an update.
+const previousAlive = previousFlag ? previousFlag.alive() : false;
+if (!previousAlive) {
+  let adopted: CaptionSnapshot | null = null;
+  try {
+    const candidate = previousFlag?.captions?.() ?? null;
+    adopted = isCaptionSnapshot(candidate) ? candidate : null;
+  } catch {
+    adopted = null;
+  }
+  const flag: LoadedFlag = { alive: contextValid, captions: () => (recorder.count > 0 ? currentSnapshot() : null) };
+  scope.recapExportLoaded = flag;
+  // A widget that a dead copy left on the page.
+  for (const stale of document.querySelectorAll('[data-recap-export="widget"]')) stale.remove();
+  init(adopted).catch((error: unknown) => {
+    // A copy that did not start must not stop the next copy.
+    if (scope.recapExportLoaded === flag) scope.recapExportLoaded = undefined;
+    console.warn('Recap Export: the content script did not start', error);
+  });
+}

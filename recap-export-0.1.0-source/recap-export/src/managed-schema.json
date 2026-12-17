@@ -1,0 +1,59 @@
+{
+  "type": "object",
+  "properties": {
+    "exportDisabled": {
+      "title": "Disable export",
+      "description": "When true, the extension does not capture, copy, or save transcripts.",
+      "type": "boolean"
+    },
+    "clipboardDisabled": {
+      "title": "Disable copy",
+      "description": "When true, the extension does not copy transcripts to the clipboard.",
+      "type": "boolean"
+    },
+    "allowedFormats": {
+      "title": "Permitted export formats",
+      "description": "Format identifiers: txt, md, compact, chunks, vtt, srt, json, csv, docx. An empty list disables export.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "forceRedaction": {
+      "title": "Force redaction",
+      "description": "When true, the extension always removes email addresses and phone numbers.",
+      "type": "boolean"
+    },
+    "redactionPatterns": {
+      "title": "Redaction patterns",
+      "description": "Regular expressions. The extension removes each match from each export.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "networkCaptureDisabled": {
+      "title": "Disable network capture",
+      "description": "When true, the user cannot turn on the experimental network capture.",
+      "type": "boolean"
+    },
+    "captionCaptureDisabled": {
+      "title": "Disable live caption capture",
+      "description": "When true, the extension does not record the live captions of a meeting.",
+      "type": "boolean"
+    },
+    "libraryDisabled": {
+      "title": "Disable the saved-meeting library",
+      "description": "When true, the extension does not keep caption recordings on the computer after the browser closes.",
+      "type": "boolean"
+    },
+    "libraryMaxDays": {
+      "title": "Longest library retention (days)",
+      "description": "The library deletes a saved meeting after this many days, even when the user chose a longer time. 0 sets no limit.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3650
+    },
+    "noticeText": {
+      "title": "Notice text",
+      "description": "Replaces the notice that the user accepts before the first export.",
+      "type": "string"
+    }
+  }
+}

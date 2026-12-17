@@ -1,0 +1,328 @@
+// The service worker. It routes messages, keeps the last capture for each tab
+// in session storage, and registers the optional scripts.
+
+import { libraryOn, networkCaptureOn } from '../core/settings';
+import { retentionDays } from '../core/library';
+import { deleteEntriesNow, pruneLibraryNow, purgeLibraryNow, serial, writeTranscriptNow } from '../shared/library';
+import type { Transcript } from '../core/model';
+import {
+  NO_FRAME_STATE,
+  type Broadcast,
+  type CaptureResponse,
+  type ContentRequest,
+  type FrameState,
+  type TabStatus,
+  type WorkerRequest,
+} from '../shared/messages';
+import { loadPolicy, loadSettings, onStoreChanged } from '../shared/store';
+
+const STATIC_HOSTS = ['https://teams.microsoft.com/*', 'https://teams.cloud.microsoft/*'];
+const CONTENT_SCRIPT_ID = 'recap-export-content-optional';
+const OBSERVER_SCRIPT_ID = 'recap-export-observer';
+
+type FrameMap = Record<string, FrameState>;
+
+const framesKey = (tabId: number): string => `frames:${tabId}`;
+const modelKey = (tabId: number): string => `model:${tabId}`;
+// The live captions of each frame of a tab. A page load does not clear them,
+// so a reload in a meeting keeps them. "previous" is an earlier meeting in the tab.
+const captionsKey = (tabId: number, frameId: number, previous = false): string =>
+  `captions:${tabId}:${frameId}${previous ? ':previous' : ''}`;
+
+async function getFrames(tabId: number): Promise<FrameMap> {
+  const stored = await chrome.storage.session.get(framesKey(tabId));
+  return (stored[framesKey(tabId)] as FrameMap | undefined) ?? {};
+}
+
+function rank(state: FrameState): number {
+  return (state.found ? 4 : 0) + (state.network ? 2 : 0) + ((state.captions ?? 0) > 0 ? 1 : 0);
+}
+
+/** The frame that has the transcript. A frame with a panel wins over a frame with only a payload. */
+function bestFrame(frames: FrameMap): { frameId: number; state: FrameState } | null {
+  let best: { frameId: number; state: FrameState } | null = null;
+  for (const [frameId, state] of Object.entries(frames)) {
+    if (rank(state) > 0 && (!best || rank(state) > rank(best.state))) best = { frameId: Number(frameId), state };
+  }
+  return best;
+}
+
+let frameChain: Promise<void> = Promise.resolve();
+
+/** Frame reports arrive at the same time, so the updates run one after the other. */
+function setFrameState(tabId: number, frameId: number, state: FrameState): Promise<void> {
+  frameChain = frameChain
+    .then(async () => {
+      const frames = await getFrames(tabId);
+      frames[String(frameId)] = state;
+      await chrome.storage.session.set({ [framesKey(tabId)]: frames });
+      await chrome.action.setBadgeBackgroundColor({ tabId, color: '#4f52b2' });
+      await chrome.action.setBadgeText({ tabId, text: bestFrame(frames) ? 'ON' : '' });
+    })
+    .catch(() => undefined);
+  return frameChain;
+}
+
+async function storeModel(tabId: number, model: Transcript, live = false): Promise<void> {
+  await chrome.storage.session.set({ [modelKey(tabId)]: model });
+  const broadcast: Broadcast = { type: 'model-updated', tabId, live };
+  chrome.runtime.sendMessage(broadcast).catch(() => undefined);
+}
+
+async function sendToTab<T>(tabId: number, message: ContentRequest, frameId?: number): Promise<T | undefined> {
+  try {
+    if (frameId === undefined) return (await chrome.tabs.sendMessage(tabId, message)) as T | undefined;
+    return (await chrome.tabs.sendMessage(tabId, message, { frameId })) as T | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function captureTab(tabId: number, force: boolean): Promise<CaptureResponse> {
+  const best = bestFrame(await getFrames(tabId));
+  // With no known frame, ask all frames. Only a frame that has a transcript answers.
+  let response = await sendToTab<CaptureResponse>(tabId, { type: 'rx-capture', force }, best?.frameId);
+  // The known frame can be gone. Ask all frames before the capture fails.
+  if (!response && best) response = await sendToTab<CaptureResponse>(tabId, { type: 'rx-capture', force });
+  if (response) return response;
+  return {
+    ok: false,
+    error: force
+      ? 'No transcript was found on this tab. Open the meeting recap, select Transcript, and try again.'
+      : 'No transcript panel is open on this tab, and no live captions were recorded. In a meeting, turn on live captions.',
+  };
+}
+
+async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  const senderTab = sender.tab?.id;
+  switch (message.type) {
+    case 'panel-state':
+      if (senderTab !== undefined) await setFrameState(senderTab, sender.frameId ?? 0, message.state);
+      return { ok: true };
+    case 'model-captured':
+      if (senderTab !== undefined) await storeModel(senderTab, message.model, message.live);
+      return { ok: true };
+    case 'set-model':
+      await storeModel(message.tabId, message.model);
+      return { ok: true };
+    case 'captions-save': {
+      if (senderTab === undefined) return { ok: false };
+      const key = captionsKey(senderTab, sender.frameId ?? 0, message.previous);
+      if (message.snapshot) await chrome.storage.session.set({ [key]: message.snapshot });
+      else await chrome.storage.session.remove(key);
+      return { ok: true };
+    }
+    case 'captions-load': {
+      if (senderTab === undefined) return null;
+      const current = captionsKey(senderTab, sender.frameId ?? 0);
+      const previous = captionsKey(senderTab, sender.frameId ?? 0, true);
+      const stored = await chrome.storage.session.get([current, previous]);
+      return { current: stored[current] ?? null, previous: stored[previous] ?? null };
+    }
+    case 'captions-clear':
+      if (senderTab !== undefined) await chrome.storage.session.remove(captionsKey(senderTab, sender.frameId ?? 0));
+      return { ok: true };
+    case 'library-save': {
+      const { model, ended } = message;
+      // The checks run in the queue too, so a delete that comes first wins.
+      return serial(async () => {
+        const [settings, policy] = await Promise.all([loadSettings(), loadPolicy()]);
+        if (!libraryOn(settings, policy) || model.segments.length === 0) return { ok: false };
+        const entry = await writeTranscriptNow(model, ended === true);
+        if (!entry) return { ok: false, deleted: true };
+        await pruneLibraryNow(retentionDays(settings.libraryDays, policy.libraryMaxDays));
+        return { ok: true, id: entry.id };
+      });
+    }
+    case 'library-delete': {
+      const ids = message.ids.filter((id) => typeof id === 'string');
+      await serial(() => deleteEntriesNow(ids, true));
+      return { ok: true };
+    }
+    case 'keyword-alert':
+      if (senderTab !== undefined) await notifyKeyword(senderTab, sender.tab?.windowId, message);
+      return { ok: true };
+    case 'get-model': {
+      const stored = await chrome.storage.session.get(modelKey(message.tabId));
+      return stored[modelKey(message.tabId)] ?? null;
+    }
+    case 'tab-status': {
+      const frames = await getFrames(message.tabId);
+      const stored = await chrome.storage.session.get(modelKey(message.tabId));
+      const status: TabStatus = {
+        state: bestFrame(frames)?.state ?? NO_FRAME_STATE,
+        hasModel: stored[modelKey(message.tabId)] !== undefined,
+      };
+      return status;
+    }
+    case 'capture':
+      return captureTab(message.tabId, message.force ?? false);
+    case 'cancel': {
+      await sendToTab(message.tabId, { type: 'rx-cancel' });
+      return { ok: true };
+    }
+    case 'quick': {
+      const best = bestFrame(await getFrames(message.tabId));
+      const response = await sendToTab<{ ok: boolean }>(message.tabId, { type: 'rx-quick', action: message.action }, best?.frameId);
+      return response ?? { ok: false };
+    }
+    default:
+      return undefined;
+  }
+}
+
+// --- Keyword alerts -----------------------------------------------------------
+
+const ALERT_REPEAT_MS = 20_000;
+const lastAlert = new Map<string, number>();
+
+/** A desktop notification. It needs the optional "notifications" permission, which the options page asks for. */
+async function notifyKeyword(
+  tabId: number,
+  windowId: number | undefined,
+  alert: Extract<WorkerRequest, { type: 'keyword-alert' }>,
+): Promise<void> {
+  if (!chrome.notifications?.create) return;
+  if (!(await chrome.permissions.contains({ permissions: ['notifications'] }))) return;
+  const key = `${tabId}|${alert.keywords.join('|').toLowerCase()}`;
+  const now = Date.now();
+  if (now - (lastAlert.get(key) ?? 0) < ALERT_REPEAT_MS) return;
+  lastAlert.set(key, now);
+  const text = alert.text.length > 180 ? `${alert.text.slice(0, 177)}...` : alert.text;
+  try {
+    await chrome.notifications.create(`kw|${tabId}|${windowId ?? -1}|${now}`, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/128.png'),
+      title: `"${alert.keywords.join('", "')}" in ${alert.title || 'the meeting'}`,
+      message: `${alert.speaker}: ${text}`,
+      priority: 2,
+    });
+  } catch {
+    // The permission was removed.
+  }
+}
+
+chrome.notifications?.onClicked.addListener((id) => {
+  const [kind, tab, window] = id.split('|');
+  if (kind !== 'kw') return;
+  const tabId = Number(tab);
+  const windowId = Number(window);
+  void chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+  if (windowId >= 0) void chrome.windows.update(windowId, { focused: true }).catch(() => undefined);
+  void chrome.notifications.clear(id);
+});
+
+// --- Library retention ---------------------------------------------------------
+
+function pruneNow(): Promise<void> {
+  return serial(async () => {
+    const [settings, policy] = await Promise.all([loadSettings(), loadPolicy()]);
+    // An admin who turns the library off wants no meeting left on the computer.
+    if (policy.libraryDisabled) await purgeLibraryNow();
+    else await pruneLibraryNow(retentionDays(settings.libraryDays, policy.libraryMaxDays));
+  });
+}
+
+chrome.runtime.onStartup.addListener(() => void pruneNow().catch(() => undefined));
+chrome.runtime.onInstalled.addListener(() => void pruneNow().catch(() => undefined));
+onStoreChanged(() => void pruneNow().catch(() => undefined));
+
+chrome.runtime.onMessage.addListener((message: WorkerRequest, sender, respond) => {
+  if (message.type === 'open-panel') {
+    // This call must be in the same task as the message, or Chrome refuses it (user gesture).
+    const tabId = sender.tab?.id;
+    if (tabId !== undefined) chrome.sidePanel.open({ tabId }).catch(() => undefined);
+    return false;
+  }
+  if (message.type === 'progress') return false; // The side panel listens for it.
+  handle(message, sender).then(respond, (error: unknown) => respond({ ok: false, error: String(error) }));
+  return true;
+});
+
+// --- Optional scripts -------------------------------------------------------
+
+let syncChain: Promise<void> = Promise.resolve();
+
+async function syncScriptsNow(): Promise<void> {
+  const [settings, policy, granted] = await Promise.all([loadSettings(), loadPolicy(), chrome.permissions.getAll()]);
+  const optionalHosts = (granted.origins ?? []).filter((origin) => !STATIC_HOSTS.includes(origin));
+
+  const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [CONTENT_SCRIPT_ID, OBSERVER_SCRIPT_ID] });
+  if (existing.length > 0) {
+    await chrome.scripting.unregisterContentScripts({ ids: existing.map((script) => script.id) });
+  }
+
+  const scripts: chrome.scripting.RegisteredContentScript[] = [];
+  if (optionalHosts.length > 0) {
+    scripts.push({
+      id: CONTENT_SCRIPT_ID,
+      js: ['content/main.js'],
+      matches: optionalHosts,
+      allFrames: true,
+      runAt: 'document_idle',
+    });
+  }
+  if (networkCaptureOn(settings, policy)) {
+    scripts.push({
+      id: OBSERVER_SCRIPT_ID,
+      js: ['injected/observer.js'],
+      matches: [...STATIC_HOSTS, ...optionalHosts],
+      allFrames: true,
+      runAt: 'document_start',
+      world: 'MAIN',
+    });
+  }
+  if (scripts.length > 0) await chrome.scripting.registerContentScripts(scripts);
+}
+
+function syncScripts(): void {
+  syncChain = syncChain.then(syncScriptsNow).catch((error: unknown) => console.warn('Recap Export: script sync failed', error));
+}
+
+chrome.runtime.onInstalled.addListener(syncScripts);
+
+/**
+ * Chrome adds content scripts only to pages that load after the install. A
+ * user often installs or updates the extension in a meeting, and a page load
+ * leaves the meeting, so the worker adds the script to the open Teams tabs.
+ */
+async function injectIntoOpenTabs(): Promise<void> {
+  const granted = await chrome.permissions.getAll();
+  const hosts = [...new Set([...STATIC_HOSTS, ...(granted.origins ?? [])])];
+  const tabs = await chrome.tabs.query({ url: hosts });
+  for (const tab of tabs) {
+    if (tab.id === undefined || tab.discarded) continue;
+    await chrome.scripting
+      .executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['content/main.js'] })
+      .catch(() => undefined);
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => void injectIntoOpenTabs().catch(() => undefined));
+chrome.runtime.onStartup.addListener(syncScripts);
+chrome.permissions.onAdded.addListener(syncScripts);
+chrome.permissions.onRemoved.addListener(syncScripts);
+onStoreChanged(syncScripts);
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void chrome.storage.session.get(null).then((all) => {
+    const captionKeys = Object.keys(all).filter((key) => key.startsWith(`captions:${tabId}:`));
+    return chrome.storage.session.remove([framesKey(tabId), modelKey(tabId), ...captionKeys]);
+  });
+});
+
+// A page load in the top frame clears the frame states of the tab. The content
+// scripts of the new page report again.
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status !== 'loading') return;
+  frameChain = frameChain.then(() => chrome.storage.session.remove(framesKey(tabId))).catch(() => undefined);
+});
+
+// Keyboard shortcuts. The page shows the progress and the result.
+chrome.commands.onCommand.addListener((command, tab) => {
+  const tabId = tab?.id;
+  if (tabId === undefined) return;
+  const action = command === 'copy-transcript' ? 'copy' : command === 'download-transcript' ? 'download' : null;
+  if (!action) return;
+  void getFrames(tabId).then((frames) => sendToTab(tabId, { type: 'rx-quick', action }, bestFrame(frames)?.frameId));
+});

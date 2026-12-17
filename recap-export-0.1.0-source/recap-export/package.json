@@ -1,0 +1,23 @@
+{
+  "name": "recap-export",
+  "version": "0.3.0",
+  "description": "Chrome extension that exports Microsoft Teams meeting transcripts. All processing is local.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "node tests/e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.300",
+    "esbuild": "^0.25.0",
+    "jsdom": "^26.0.0",
+    "playwright-core": "^1.50.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

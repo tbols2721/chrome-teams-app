@@ -1,0 +1,441 @@
+// End-to-end test. It loads the built extension in a real Chrome and uses a
+// mock Teams page. Usage: npm run build && npm run e2e
+// Set CHROME to the path of Chrome for Testing or Chromium.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const dist = path.join(root, 'dist');
+const fixtures = path.join(root, 'tests/fixtures');
+const shots = process.env.SHOTS ?? mkdtempSync(path.join(tmpdir(), 'recap-shots-'));
+const executablePath = process.env.CHROME ?? '/usr/bin/google-chrome';
+
+const STREAM_PAYLOAD = JSON.stringify({
+  entries: Array.from({ length: 25 }, (_, index) => ({
+    id: `entry-${index}`,
+    text: `Network line ${index + 1}.`,
+    speakerDisplayName: index % 2 === 0 ? 'Avery Stone' : 'Blake Rivers',
+    startOffset: `00:00:${String(index * 2).padStart(2, '0')}.0000000`,
+    endOffset: `00:00:${String(index * 2 + 1).padStart(2, '0')}.5000000`,
+  })),
+});
+
+const context = await chromium.launchPersistentContext(mkdtempSync(path.join(tmpdir(), 'recap-profile-')), {
+  executablePath,
+  headless: false,
+  viewport: { width: 1280, height: 720 },
+  acceptDownloads: true,
+  args: ['--headless=new', '--no-sandbox', `--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
+});
+
+const problems = [];
+const watch = (page) => {
+  page.on('pageerror', (error) => problems.push(`${page.url()}: ${error.message}`));
+  page.on('console', (message) => {
+    if (message.type() === 'error') problems.push(`${page.url()}: ${message.text()}`);
+  });
+};
+
+// The mock page answers for the Teams host, so the content script runs on it.
+await context.route('https://teams.microsoft.com/**', async (route) => {
+  const url = new URL(route.request().url());
+  if (url.pathname.endsWith('/mock-list.js')) {
+    return route.fulfill({ contentType: 'text/javascript', body: readFileSync(path.join(fixtures, 'mock-list.js')) });
+  }
+  if (url.pathname.includes('/transcripts/')) {
+    return route.fulfill({ contentType: 'application/json', body: STREAM_PAYLOAD });
+  }
+  if (url.pathname.startsWith('/meeting')) {
+    return route.fulfill({ contentType: 'text/html', body: readFileSync(path.join(fixtures, 'mock-meeting.html')) });
+  }
+  if (url.pathname.startsWith('/chat')) {
+    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Chat | Microsoft Teams</title><p>No transcript here.</p>' });
+  }
+  let html = readFileSync(path.join(fixtures, 'mock-teams.html'), 'utf8');
+  if (url.searchParams.get('net')) {
+    html = html.replace('</body>', "<script>fetch('/_api/v2.1/drives/d1/items/i1/media/transcripts/t1/streamContent?format=json')</script></body>");
+  }
+  return route.fulfill({ contentType: 'text/html', body: html });
+});
+
+const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+const extensionId = new URL(worker.url()).host;
+const step = (name) => console.log(`ok - ${name}`);
+
+async function tabIdOf(page) {
+  const url = page.url();
+  return worker.evaluate(async (target) => (await chrome.tabs.query({})).find((tab) => tab.url === target)?.id, url);
+}
+async function badge(tabId) {
+  return worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+}
+async function waitForBadge(tabId, expected) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if ((await badge(tabId)) === expected) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.fail(`badge did not become "${expected}"`);
+}
+async function patchSettings(patch) {
+  await worker.evaluate(async (change) => {
+    const stored = (await chrome.storage.local.get('settings')).settings ?? {};
+    await chrome.storage.local.set({ settings: { ...stored, ...change } });
+  }, patch);
+}
+const local = (key) => worker.evaluate(async (name) => (await chrome.storage.local.get(name))[name], key);
+async function poll(read, done, label, tries = 100) {
+  let value;
+  for (let attempt = 0; attempt < tries; attempt += 1) {
+    value = await read();
+    if (done(value)) return value;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.fail(`${label}: ${JSON.stringify(value)?.slice(0, 300)}`);
+}
+
+// The widget is in a closed shadow root. The DevTools protocol can read it.
+function walk(node, visit) {
+  // Skip what the widget hides.
+  if (node.attributes?.includes('hidden')) return;
+  visit(node);
+  for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) walk(child, visit);
+}
+async function widgetTree(page) {
+  const cdp = await context.newCDPSession(page);
+  const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+  let host = null;
+  walk(root, (node) => {
+    if (!host && node.attributes?.includes('data-recap-export')) host = node;
+  });
+  return { cdp, host };
+}
+async function widgetText(page) {
+  const { cdp, host } = await widgetTree(page);
+  const texts = [];
+  if (host) walk(host, (node) => node.nodeType === 3 && texts.push(node.nodeValue));
+  await cdp.detach();
+  return texts.join(' ');
+}
+async function widgetClick(page, label) {
+  const { cdp, host } = await widgetTree(page);
+  let button = null;
+  if (host) walk(host, (node) => {
+    if (!button && node.nodeName === 'BUTTON' && node.children?.some((child) => child.nodeValue === label)) button = node;
+  });
+  assert.ok(button, `the widget has the button "${label}"`);
+  const { model } = await cdp.send('DOM.getBoxModel', { nodeId: button.nodeId });
+  await cdp.detach();
+  const [x1, y1, , , x3, y3] = model.content;
+  await page.mouse.click((x1 + x3) / 2, (y1 + y3) / 2);
+}
+
+const capture = (tabId, force = false) =>
+  worker.evaluate(({ id, force }) => chrome.tabs.sendMessage(id, { type: 'rx-capture', force }).catch(() => undefined), { id: tabId, force });
+
+try {
+  // 1. Stream layout, 600 rows, rows arrive 20 ms after each scroll.
+  const page = await context.newPage();
+  watch(page);
+  await page.goto('https://teams.microsoft.com/v2/?count=600&layout=stream&async=20');
+  const tabId = await tabIdOf(page);
+  await waitForBadge(tabId, 'ON');
+  step('the content script finds the transcript panel and the badge shows ON');
+
+  await page.screenshot({ path: path.join(shots, '1-widget.png') });
+  const first = await capture(tabId);
+  assert.equal(first.ok, true);
+  assert.equal(first.model.segments.length, 600);
+  assert.equal(first.model.capture.adapter, 'stream-2026');
+  assert.equal(first.model.capture.complete, true, JSON.stringify(first.model.capture.warnings));
+  assert.equal(first.model.meeting.title, 'Design review');
+  assert.equal(first.model.segments[599].text, 'Line 600. Synthetic sentence number 600 about the project plan.');
+  assert.equal(first.model.segments[599].startMs, 599 * 7000);
+  assert.deepEqual(first.model.speakers.map((speaker) => speaker.name), ['Avery Stone', 'Blake Rivers', 'Casey Lin', 'Devon Marsh']);
+  step('DOM capture reads 600 of 600 lines from a virtual list in a real browser');
+
+  // 2. The widget: Download shows the notice one time, then saves a file.
+  const box = { right: 1280 - 16, bottom: 720 - 16, width: 264 };
+  const click = (fx, fromBottom) => page.mouse.click(box.right - box.width + box.width * fx, box.bottom - fromBottom);
+  await page.screenshot({ path: path.join(shots, '2-after-capture.png') });
+  await click(0.5, 44); // Download, the middle button
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(shots, '3-notice.png') });
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 30_000 }), click(0.27, 44)]);
+  const saved = path.join(shots, download.suggestedFilename());
+  await download.saveAs(saved);
+  const markdown = readFileSync(saved, 'utf8');
+  assert.match(download.suggestedFilename(), /^Design_review_\d{4}-\d{2}-\d{2}\.md$/);
+  assert.match(markdown, /^# Design review\n/);
+  assert.match(markdown, /\*\*Devon Marsh\*\* `\d+:\d{2}:\d{2}`/);
+  assert.ok(markdown.includes('Synthetic sentence number 600'));
+  await page.screenshot({ path: path.join(shots, '4-saved.png') });
+  step(`the widget shows the notice, then saves ${download.suggestedFilename()}`);
+
+  // 3. A page with no useful class names: the heuristic adapter.
+  const generic = await context.newPage();
+  watch(generic);
+  await generic.goto('https://teams.microsoft.com/v2/?count=250&layout=generic');
+  const genericTab = await tabIdOf(generic);
+  await waitForBadge(genericTab, 'ON');
+  const second = await capture(genericTab);
+  assert.equal(second.ok, true);
+  assert.equal(second.model.capture.adapter, 'heuristic');
+  assert.equal(second.model.segments.length, 250);
+  assert.equal(second.model.segments[100].text, 'Line 101. Synthetic sentence number 101 about the project plan.');
+  assert.equal(second.model.speakers.length, 4);
+  step('the heuristic adapter reads 250 of 250 lines with correct speakers');
+  await generic.close();
+
+  // 4. A page with no transcript.
+  const chat = await context.newPage();
+  await chat.goto('https://teams.microsoft.com/chat');
+  await chat.waitForTimeout(1500);
+  const chatTab = await tabIdOf(chat);
+  assert.equal(await badge(chatTab), '');
+  assert.equal(await capture(chatTab), undefined);
+  step('a page with no transcript gets no badge and no capture');
+  await chat.close();
+
+  // 5. Options page and network capture.
+  const options = await context.newPage();
+  watch(options);
+  await options.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await options.getByLabel('Read the transcript data that the page loads').check();
+  await options.waitForTimeout(500);
+  await options.screenshot({ path: path.join(shots, '5-options.png'), fullPage: true });
+  const registered = await worker.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).map((script) => `${script.id}:${script.world}`));
+  assert.deepEqual(registered, ['recap-export-observer:MAIN']);
+  step('the options page registers the MAIN-world observer only when the setting is on');
+
+  const net = await context.newPage();
+  watch(net);
+  await net.goto('https://teams.microsoft.com/v2/?count=50&layout=stream&net=1');
+  const netTab = await tabIdOf(net);
+  await waitForBadge(netTab, 'ON');
+  await net.waitForTimeout(500);
+  const third = await capture(netTab);
+  assert.equal(third.ok, true);
+  assert.equal(third.model.capture.method, 'network');
+  assert.equal(third.model.segments.length, 25);
+  assert.equal(third.model.segments[3].endMs, 7500);
+  step('network capture reads the transcript payload that the page loads');
+  await net.close();
+
+  await options.getByLabel('Read the transcript data that the page loads').uncheck();
+  await options.waitForTimeout(500);
+  assert.deepEqual(await worker.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).length), 0);
+  step('the observer is removed when the setting is off');
+  await options.close();
+
+  // 6. Side panel page: file import, filters, preview, DOCX download.
+  const vtt = path.join(shots, 'sample.vtt');
+  writeFileSync(
+    vtt,
+    'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v Avery Stone>Mail avery@example.com about the plan.</v>\n\n' +
+      '00:00:04.000 --> 00:00:06.000\n<v Blake Rivers>The second line.</v>\n',
+  );
+  const panel = await context.newPage();
+  watch(panel);
+  await panel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await panel.locator('input[type=file]').setInputFiles(vtt);
+  await panel.getByText('Imported 2 lines').waitFor();
+  await panel.getByLabel('Remove email addresses').check();
+  await panel.getByLabel('New name for Blake Rivers').fill('Reviewer');
+  await panel.getByLabel('New name for Blake Rivers').blur();
+  await panel.getByLabel('Export format').selectOption('txt');
+  await panel.waitForTimeout(400);
+  const preview = await panel.locator('pre.preview').first().textContent();
+  assert.ok(preview.includes('Avery Stone: Mail [REDACTED] about the plan.'), preview);
+  assert.ok(preview.includes('Reviewer: The second line.'), preview);
+  await panel.screenshot({ path: path.join(shots, '6-sidepanel.png'), fullPage: true });
+  step('the side panel imports a VTT file and applies redaction and a speaker alias');
+
+  await panel.getByLabel('Export format').selectOption('docx');
+  await panel.waitForTimeout(300);
+  const [docx] = await Promise.all([panel.waitForEvent('download'), panel.getByRole('button', { name: 'Download' }).click()]);
+  const docxPath = path.join(shots, docx.suggestedFilename());
+  await docx.saveAs(docxPath);
+  execFileSync('unzip', ['-tq', docxPath]);
+  const documentXml = execFileSync('unzip', ['-p', docxPath, 'word/document.xml']).toString();
+  assert.ok(documentXml.includes('Reviewer') && documentXml.includes('[REDACTED]') && !documentXml.includes('example.com'));
+  execFileSync('python3', ['-c', 'import sys, xml.dom.minidom as m, zipfile as z; [m.parseString(z.ZipFile(sys.argv[1]).read(n)) for n in z.ZipFile(sys.argv[1]).namelist()]', docxPath]);
+  step(`the side panel saves ${docx.suggestedFilename()}, a valid ZIP with well-formed XML`);
+
+  // 7. Live captions in a meeting: lines grow, old lines leave the list, and the container is replaced.
+  await patchSettings({ alertKeywords: ['line 7'] });
+  const meeting = await context.newPage();
+  watch(meeting);
+  await meeting.goto('https://teams.microsoft.com/meeting?lines=30&step=30');
+  const meetingTab = await tabIdOf(meeting);
+  // The side panel page in a background tab follows the active tab: the meeting.
+  const livePanel = await context.newPage();
+  watch(livePanel);
+  await livePanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await meeting.bringToFront();
+  await waitForBadge(meetingTab, 'ON');
+  const liveLines = () => livePanel.locator('.conversation .line').count();
+  for (let attempt = 0; attempt < 100 && (await liveLines()) < 3; attempt += 1) await meeting.waitForTimeout(100);
+  const duringMeeting = await liveLines();
+  assert.equal(await meeting.evaluate(() => window.mockDone), false, 'the meeting is still running');
+  assert.ok(duringMeeting >= 3, `the side panel shows lines while the meeting runs (${duringMeeting})`);
+  assert.equal(await livePanel.locator('.live').isVisible(), true);
+  await meeting.waitForFunction(() => window.mockDone === true, null, { timeout: 60_000 });
+  for (let attempt = 0; attempt < 40 && (await liveLines()) !== 30; attempt += 1) await meeting.waitForTimeout(100);
+  assert.equal(await liveLines(), 30);
+  const lastLine = await livePanel.locator('.conversation .line').last().innerText();
+  assert.match(lastLine, /\d{1,2}:\d{2}:\d{2}/, 'the line has a clock time');
+  // Step 6 renamed Blake Rivers to Reviewer. The name applies to the live view too.
+  assert.ok(lastLine.includes('Reviewer') && lastLine.includes('Caption line 30,'), lastLine);
+  // The keyword "line 7" marks one line (not line 17 or 27).
+  assert.equal(await livePanel.locator('.conversation .line.alert').count(), 1);
+  // A bookmark, an action item, and a note.
+  await livePanel.getByRole('button', { name: 'Bookmark' }).nth(1).click();
+  await livePanel.getByRole('button', { name: 'Action item' }).nth(2).click();
+  await livePanel.getByLabel('New note').fill('Remember the budget');
+  await livePanel.getByLabel('New note').press('Enter');
+  const notes = await poll(
+    () => worker.evaluate(async () => Object.entries(await chrome.storage.local.get(null)).find(([key]) => key.startsWith('notes:rec-'))),
+    (entry) => entry && entry[1].notes.length === 1 && Object.keys(entry[1].marks).length === 2,
+    'the bookmarks and the note are saved',
+  );
+  assert.deepEqual(Object.values(notes[1].marks).sort(), ['action', 'important']);
+  await livePanel.waitForTimeout(300);
+  const livePreview = await livePanel.locator('pre.preview').first().textContent();
+  assert.ok(livePreview.includes('Notes and bookmarks') && livePreview.includes('Note: Remember the budget'), livePreview.slice(0, 400));
+  assert.ok(/Action items\n- \[\d+:\d{2}\] Avery Stone: Caption line 3,/.test(livePreview), livePreview.slice(0, 600));
+  assert.equal(await livePanel.locator('.conversation .line.note').count(), 1);
+  await livePanel.screenshot({ path: path.join(shots, '7-live-panel.png') });
+  await livePanel.getByLabel('Search the conversation').fill('line 3');
+  // "line 3" matches lines 3 and 30.
+  assert.equal(await liveLines(), 2);
+  assert.equal(await livePanel.locator('.conversation mark').first().textContent(), 'line 3');
+  await livePanel.getByLabel('Show the lines of').selectOption('Avery Stone');
+  assert.equal(await liveLines(), 1);
+  assert.ok((await livePanel.getByText('1 of 30 lines').count()) === 1);
+  await livePanel.screenshot({ path: path.join(shots, '7-live-search.png') });
+  await livePanel.close();
+  step(`the side panel shows the conversation live (${duringMeeting} lines during the meeting, then 30 with times and speakers), with search and a speaker filter`);
+  await meeting.waitForTimeout(800);
+  await meeting.screenshot({ path: path.join(shots, '7-captions.png') });
+  const captions = await capture(meetingTab);
+  assert.equal(captions.ok, true, captions.error);
+  assert.equal(captions.model.capture.method, 'captions');
+  const expectedLines = await meeting.evaluate(() => Array.from({ length: 30 }, (_, index) => window.mockLine(index)));
+  assert.deepEqual(captions.model.segments.map((segment) => segment.text), expectedLines);
+  assert.deepEqual(captions.model.speakers.map((speaker) => speaker.name), ['Avery Stone', 'Blake Rivers']);
+  assert.equal(captions.model.segments[1].speaker, captions.model.speakers[1].id);
+  const starts = captions.model.segments.map((segment) => segment.startMs);
+  assert.ok(starts.every((start, index) => index === 0 || start >= starts[index - 1]), 'times go up');
+  // The content script saves a copy at most every 3 seconds.
+  let savedCaptions;
+  for (let attempt = 0; attempt < 50 && savedCaptions?.lines.length !== 30; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    savedCaptions = await worker.evaluate(async (id) => (await chrome.storage.session.get(`captions:${id}:0`))[`captions:${id}:0`], meetingTab);
+  }
+  assert.equal(savedCaptions?.lines.length, 30);
+  step('live captions: 30 of 30 lines with speakers, no copies after the container is replaced, and a saved copy');
+
+  // The meeting ends and the captions leave the page. The lines stay.
+  await meeting.evaluate(() => document.querySelector('[data-tid="closed-caption-renderer-wrapper"]').remove());
+  await meeting.waitForTimeout(600);
+  const afterEnd = await capture(meetingTab);
+  assert.equal(afterEnd.ok, true, afterEnd.error);
+  assert.equal(afterEnd.model.segments.length, 30);
+  step('the caption lines stay after the captions leave the page');
+
+  // The call ends: the recording goes to the library as a finished meeting.
+  await meeting.evaluate(() => window.mockEndCall());
+  const index = await poll(() => local('library:index'), (value) => value?.[0]?.ended === true, 'the library has the ended meeting', 150);
+  assert.equal(index.length, 1);
+  assert.equal(index[0].lines, 30);
+  assert.equal(index[0].title, 'Weekly sync');
+  assert.match(await widgetText(meeting), /The meeting ended\. 30 caption lines are saved in Saved meetings/);
+  const stored = await local(`library:t:${index[0].id}`);
+  assert.equal(stored.segments.length, 30);
+  step('the meeting end saves the 30 lines to the library, and the page control says so');
+  await meeting.close();
+
+  // The library in a new side panel: open the saved meeting with its bookmarks.
+  const libraryPanel = await context.newPage();
+  watch(libraryPanel);
+  await libraryPanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await libraryPanel.getByText('Saved meetings (1)').click();
+  // Closing the tab saved again. The meeting stays marked as ended.
+  assert.equal((await local('library:index'))[0].ended, true);
+  assert.ok(!(await libraryPanel.locator('.library .saved').innerText()).includes('recording'));
+  await libraryPanel.locator('.library .saved').getByRole('button', { name: 'Open' }).click();
+  await libraryPanel.getByText('A saved meeting.').waitFor();
+  assert.equal(await libraryPanel.locator('.conversation .line:not(.note)').count(), 30);
+  // The bookmarks load after the lines.
+  await libraryPanel.locator('.conversation .line.marked-important').waitFor();
+  assert.equal(await libraryPanel.locator('.conversation .line.marked-important').count(), 1);
+  await libraryPanel.getByLabel('Only bookmarks, action items, and notes').check();
+  assert.equal(await libraryPanel.locator('.conversation .line').count(), 3);
+  await libraryPanel.screenshot({ path: path.join(shots, '8-library.png'), fullPage: true });
+  // Delete asks for a second click.
+  const deleteButton = libraryPanel.locator('.library .saved').getByRole('button', { name: 'Delete' });
+  await deleteButton.click();
+  await libraryPanel.locator('.library .saved').getByRole('button', { name: 'Delete now' }).click();
+  await libraryPanel.getByText('No saved meetings.').waitFor();
+  assert.equal(await local(`library:t:${index[0].id}`), undefined);
+  assert.equal(await local(`notes:${index[0].id}`), undefined);
+  await libraryPanel.close();
+  step('the side panel lists the saved meeting, opens it with its bookmarks, and deletes it with its notes');
+
+  // 7b. A meeting with the captions off: the warning, the button, and a download at the end.
+  await patchSettings({ downloadOnEnd: true, noticeAccepted: true });
+  const quiet = await context.newPage();
+  watch(quiet);
+  await quiet.goto('https://teams.microsoft.com/meeting?lines=4&step=15&cc=off');
+  await poll(() => widgetText(quiet), (text) => text.includes('Live captions are off'), 'the captions-off warning shows', 120);
+  await quiet.screenshot({ path: path.join(shots, '9-captions-off.png') });
+  await widgetClick(quiet, 'Turn on captions');
+  await quiet.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
+  await poll(() => widgetText(quiet), (text) => /Recording captions: 4 lines/.test(text), 'the widget counts 4 lines');
+  assert.ok(!(await widgetText(quiet)).includes('Live captions are off'));
+  const [ended] = await Promise.all([quiet.waitForEvent('download', { timeout: 15_000 }), quiet.evaluate(() => window.mockEndCall())]);
+  assert.match(ended.suggestedFilename(), /^Weekly_sync_\d{4}-\d{2}-\d{2}\./);
+  const quietIndex = await poll(() => local('library:index'), (value) => value?.[0]?.ended === true, 'the second meeting is saved');
+  assert.equal(quietIndex[0].lines, 4);
+
+  // The next meeting in the same tab two seconds later is its own recording, not lines added to the first.
+  await quiet.evaluate(() => window.mockNextMeeting(2));
+  await quiet.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
+  await poll(() => widgetText(quiet), (text) => /Recording captions: 2 lines/.test(text) && /Earlier meeting: 4 lines/.test(text), 'the widget shows the new recording and the earlier meeting');
+  const nextDownloadEvent = quiet.waitForEvent('download', { timeout: 15_000 }).catch((error) => error);
+  await quiet.evaluate(() => window.mockEndCall());
+  const twoMeetings = await poll(() => local('library:index'), (value) => value?.length === 2 && value.every((entry) => entry.ended), 'two separate meetings');
+  assert.deepEqual(twoMeetings.map((entry) => entry.lines).sort(), [2, 4]);
+  const secondModel = await local(`library:t:${twoMeetings.find((entry) => entry.lines === 2).id}`);
+  assert.deepEqual(secondModel.speakers.map((speaker) => speaker.name), ['Casey Moss']);
+  const nextDownload = await nextDownloadEvent;
+  assert.ok(!(nextDownload instanceof Error), 'the second meeting downloads at its end');
+  await quiet.screenshot({ path: path.join(shots, '10-second-end.png') });
+  step(`a meeting right after another one in the same tab is saved and downloaded (${nextDownload.suggestedFilename()}) on its own`);
+  await quiet.close();
+  step(`captions off: the page warns, "Turn on captions" starts them, and the end saves and downloads ${ended.suggestedFilename()}`);
+
+  // 8. Popup page loads.
+  const popup = await context.newPage();
+  watch(popup);
+  await popup.goto(`chrome-extension://${extensionId}/popup/index.html`);
+  await popup.getByRole('button', { name: 'Open the side panel' }).waitFor();
+  await popup.screenshot({ path: path.join(shots, '7-popup.png') });
+  step('the popup loads');
+
+  assert.deepEqual(problems, [], 'console errors or page errors');
+  step('no console errors and no content security policy violations');
+  console.log(`\nAll end-to-end checks passed. Screenshots: ${shots}`);
+} catch (error) {
+  console.error('\nFAILED:', error);
+  console.error('Problems:', problems);
+  console.error(`Screenshots: ${shots}`);
+  process.exitCode = 1;
+} finally {
+  await context.close();
+}
