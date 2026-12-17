@@ -60,9 +60,9 @@ beforeEach(() => {
 
 describe('live caption recorder', () => {
   it('reads the speaker from the author element of the same item', () => {
-    const { item, span } = captionItem('Joseph Brennan', 'Hello.');
+    const { item, span } = captionItem('Jordan Blake', 'Hello.');
     document.body.append(item);
-    expect(captionSpeaker(span)).toBe('Joseph Brennan');
+    expect(captionSpeaker(span)).toBe('Jordan Blake');
   });
 
   it('records lines in order and keeps the latest text of a line that changes', () => {
