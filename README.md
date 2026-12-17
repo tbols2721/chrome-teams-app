@@ -50,7 +50,7 @@ own key.
 
 ## Status
 
-Version 0.5.0. Early software: read this before you rely on it.
+Version 0.6.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
@@ -1274,12 +1274,12 @@ To publish a release:
 2. Tag the commit and push the tag:
 
    ```bash
-   git tag v0.5.0
-   git push origin v0.5.0
+   git tag v0.6.0
+   git push origin v0.6.0
    ```
 
 3. The pipeline runs all checks, checks that the tag matches the version, and publishes the
-   GitHub release with `recap-export-0.5.0.zip`, its checksum, install steps, and the list of
+   GitHub release with `recap-export-0.6.0.zip`, its checksum, install steps, and the list of
    changes. If a check fails, no release is published.
 
 Do not commit `dist/` or `release/`; they are build output.

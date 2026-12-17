@@ -44,11 +44,6 @@ export async function pruneShotsNow(used: Set<string>, now = Date.now()): Promis
   await deleteShotsNow(drop);
 }
 
-export async function loadShotImage(id: string): Promise<string | null> {
-  const value = (await chrome.storage.local.get(shotKey(id)))[shotKey(id)] as unknown;
-  return typeof value === 'string' && IMAGE.test(value) ? value : null;
-}
-
 /** The transcript with the images of its screenshots, for the Word and Web page exports. Deleted images are left out. */
 export async function withShotImages(transcript: Transcript): Promise<Transcript> {
   if (!transcript.screenshots || transcript.screenshots.length === 0) return transcript;

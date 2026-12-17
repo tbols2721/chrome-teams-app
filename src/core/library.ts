@@ -24,8 +24,6 @@ export interface Annotations {
   summary?: MeetingNotes;
 }
 
-export const NO_ANNOTATIONS: Annotations = { marks: {}, notes: [] };
-
 /** One meeting in the library index. The transcript is stored under its own key. */
 export interface LibraryEntry {
   id: string;
