@@ -54,7 +54,7 @@ Version 0.5.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 196 tests pass. |
+| Unit and DOM tests | 203 tests pass. |
 | Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, the participant list, screenshots of a shared screen, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
@@ -734,6 +734,28 @@ built-in buttons.
 - Your organization can add questions for everyone (the `quickQuestions` policy). They come
   first, and **Options** lists them.
 
+### Meeting notes
+
+Ask AI can write structured notes of a meeting and keep them with it. In the side panel, open
+**Meeting notes**, select a template, and select **Write notes**.
+
+| Template | Sections |
+| --- | --- |
+| **Standard** | Summary, Decisions, Action items, Open questions, Next steps |
+| **Client status** | Summary, Progress and status, Client requests and concerns, Decisions, Action items: our side, Action items: client side, Risks, Next meeting |
+| **Discovery call** | Summary, Their goals, Current situation, Problems and needs, Requirements, Budget, timeline, and people involved, Next steps |
+| **Internal sync** | Summary, Updates, Blockers, Decisions, Action items |
+
+- The question goes through the chat like any other, so you see the answer come in and what it
+  cost. Each item ends with the time of its line, for example `[12:05]`.
+- The notes are saved with the meeting, with its bookmarks and notes, and deleted with it.
+  The side panel shows them, with **Copy**, **Edit**, **Delete**, and **Write again**.
+- They go at the top of the plain text, Markdown, Word, Web page, compact, and chunked
+  exports, and into JSON. Turn this off with **Meeting notes** in the format options.
+- The redaction applies to them. **Hide speaker names** leaves them out of the exports,
+  because the notes name people in free text that the extension cannot rename reliably.
+- The extension remembers the last template that you used.
+
 ### Ask about one line
 
 Select the **time** or the **text** of any line in the Conversation. A menu opens under the line:
@@ -893,6 +915,7 @@ of each line from the next line and the length of the text.
 | **Timestamps** | On | The time of each line in the text formats. |
 | **Header** | On | The title, date, duration, speakers, and line count at the top. |
 | **Participants** | On | With the header: the list of everyone on the call at the top. See [Participants](#participants). |
+| **Meeting notes** | On | The notes that Ask AI wrote, at the top. See [Meeting notes](#meeting-notes). |
 | **Join lines of one speaker** | On | Lines that follow each other from the same speaker become one paragraph. |
 
 ### Filter the export
@@ -961,6 +984,7 @@ them, and those controls are off.
 | Include timestamps | On | See [Format options](#format-options). |
 | Include the header | On | See [Format options](#format-options). |
 | Include the participant list | On | See [Participants](#participants). |
+| Include the meeting notes of Ask AI (at the top) | On | See [Meeting notes](#meeting-notes). |
 | Include screenshots of shared content | On | See [Screenshots of shared content](#screenshots-of-shared-content). |
 | Take screenshots automatically when someone shares | Off | See [Automatic screenshots](#automatic-screenshots). |
 | Join consecutive lines of one speaker | On | See [Format options](#format-options). |

@@ -3,6 +3,7 @@
 // time. It opens in any browser, and prints to PDF with clean page breaks.
 // Every text is escaped: meeting text never becomes markup.
 
+import { notesBlocks } from '../notes';
 import type { Transcript } from '../model';
 import { formatDuration, formatShort, isoDate } from '../time';
 import { mergeConsecutive, toBlocks } from '../transforms';
@@ -25,6 +26,8 @@ main { max-width: 860px; margin: 32px auto; padding: 40px 48px; background: #fff
   border: 1px solid var(--line); border-radius: 10px; }
 header { border-bottom: 3px solid var(--accent); padding-bottom: 16px; margin-bottom: 24px; }
 h1 { font-size: 26px; line-height: 1.25; margin: 0 0 8px; }
+h3 { font-size: 15px; margin: 16px 0 4px; }
+.meeting-notes p { margin: 4px 0; }
 h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin: 28px 0 10px; }
 .facts { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; padding: 0; list-style: none; color: var(--quiet); font-size: 13px; }
 .facts b { color: var(--ink); font-weight: 600; }
@@ -72,6 +75,23 @@ export function renderHtml(transcript: Transcript, options: ExportOptions): stri
   const list = (heading: string, items: string[]): void => {
     if (items.length > 0) parts.push(`<section><h2>${heading}</h2><ul class="notes">${items.map((item) => `<li>${escape(item)}</li>`).join('')}</ul></section>`);
   };
+  if (transcript.meetingNotes) {
+    const html: string[] = [];
+    let open = false;
+    for (const block of notesBlocks(transcript.meetingNotes)) {
+      if (block.kind === 'item') {
+        if (!open) html.push('<ul class="notes">');
+        open = true;
+        html.push(`<li>${escape(block.text)}</li>`);
+        continue;
+      }
+      if (open) html.push('</ul>');
+      open = false;
+      html.push(block.kind === 'heading' ? `<h3>${escape(block.text)}</h3>` : `<p>${escape(block.text)}</p>`);
+    }
+    if (open) html.push('</ul>');
+    parts.push(`<section class="meeting-notes"><h2>Meeting notes</h2>${html.join('')}</section>`);
+  }
   list('Notes and bookmarks', transcript.notes);
   list('Action items', transcript.tasks);
 

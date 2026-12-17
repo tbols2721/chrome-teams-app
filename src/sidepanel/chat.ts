@@ -171,21 +171,21 @@ export class ChatView {
     this.render();
   }
 
-  /** A question from the line menu or a quick action. label is what the chat shows. */
-  async ask(question: string, label = question): Promise<void> {
+  /** A question from the line menu or a quick action. label is what the chat shows. The answer, or null. */
+  async ask(question: string, label = question): Promise<Answer | null> {
     if (this.running) {
       this.status.textContent = 'Wait for the answer, or select Stop.';
-      return;
+      return null;
     }
     if (!this.availability.ready) {
       this.status.textContent = this.availability.message;
-      return;
+      return null;
     }
     const context = this.deps.context();
-    if (!context) return;
+    if (!context) return null;
     if (!(await this.deps.confirmSend())) {
       if (!this.input.value.trim() && label === question) this.input.value = question;
-      return;
+      return null;
     }
 
     const id = context.id;
@@ -234,6 +234,7 @@ export class ChatView {
         this.turns = turns;
         this.status.textContent = '';
       }
+      return answer;
     } catch (error) {
       // The question was not answered: it goes back to the box, and the chat stays as it was.
       if (this.id === id) {
@@ -241,6 +242,7 @@ export class ChatView {
         this.status.textContent = askErrorText(context.provider, error);
         if (!this.input.value.trim() && label === question) this.input.value = question;
       }
+      return null;
     } finally {
       this.running = null;
       this.render();

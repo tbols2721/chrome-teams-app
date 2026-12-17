@@ -1,5 +1,6 @@
 // Text exporters: plain text, Markdown, compact AI text, and chunked AI text.
 
+import { notesBlocks, notesPlainText } from '../notes';
 import type { Transcript } from '../model';
 import { participantSection } from '../participants';
 import { placeScreenshots, shotCaption } from '../screenshots';
@@ -37,6 +38,8 @@ function noteSections(transcript: Transcript, heading: (title: string) => string
     if (items.length === 0) return;
     lines.push(heading(title), ...items.map(item), '');
   };
+  // The meeting notes of Ask AI come first: they are the short version of the meeting.
+  if (transcript.meetingNotes) lines.push(heading('Meeting notes'), ...notesPlainText(transcript.meetingNotes), '');
   add('Notes and bookmarks', transcript.notes);
   add('Action items', transcript.tasks);
   return lines;
@@ -79,7 +82,14 @@ export function renderMarkdown(transcript: Transcript, options: ExportOptions): 
     const people = participantsOf(transcript, options);
     if (people.length > 0) lines.push(`## Participants (${people.length})`, '', ...people.map((line) => `- ${mdEscape(line)}`), '');
   }
-  const notes = noteSections(transcript, (title) => `## ${title}\n`, (text) => `- ${text}`);
+  const notes = noteSections({ ...transcript, meetingNotes: undefined }, (title) => `## ${title}\n`, (text) => `- ${text}`);
+  if (transcript.meetingNotes) {
+    // Markdown keeps the headings of the notes, one level down.
+    const body = notesBlocks(transcript.meetingNotes).map((block) =>
+      block.kind === 'heading' ? `\n### ${mdEscape(block.text)}\n` : block.kind === 'item' ? `- ${mdEscape(block.text)}` : mdEscape(block.text),
+    );
+    notes.unshift('## Meeting notes', ...body, '');
+  }
   if (notes.length > 0) lines.push(...notes, '## Transcript', '');
   for (const item of placeScreenshots(blocksFor(transcript, options), transcript.screenshots)) {
     if (item.kind === 'shot') {

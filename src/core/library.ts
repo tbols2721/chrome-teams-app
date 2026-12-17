@@ -1,6 +1,7 @@
 // The saved-meeting library, bookmarks, notes, and keyword alerts.
 // Pure functions: the storage code is in shared/library.ts.
 
+import { sanitizeMeetingNotes, type MeetingNotes } from './notes';
 import { sanitizeQuestions, type CustomQuestion } from './questions';
 import { speakerName, type CaptureMethod, type Segment, type Transcript } from './model';
 import { formatShort } from './time';
@@ -19,6 +20,8 @@ export interface Annotations {
   /** Segment key to mark. */
   marks: Record<string, MarkKind>;
   notes: Note[];
+  /** The meeting notes that Ask AI wrote from a template. */
+  summary?: MeetingNotes;
 }
 
 export const NO_ANNOTATIONS: Annotations = { marks: {}, notes: [] };
@@ -204,11 +207,12 @@ export function sanitizeAnnotations(value: unknown): Annotations {
     const atMs = typeof record.atMs === 'number' && Number.isFinite(record.atMs) ? record.atMs : null;
     notes.push({ id: record.id, atMs, text: record.text.slice(0, MAX_NOTE_LENGTH) });
   }
-  return { marks, notes };
+  const summary = sanitizeMeetingNotes((value as { summary?: unknown }).summary);
+  return summary ? { marks, notes, summary } : { marks, notes };
 }
 
 export function hasAnnotations(annotations: Annotations): boolean {
-  return annotations.notes.length > 0 || Object.keys(annotations.marks).length > 0;
+  return annotations.notes.length > 0 || Object.keys(annotations.marks).length > 0 || annotations.summary !== undefined;
 }
 
 function stamp(ms: number | null): string {
@@ -243,7 +247,12 @@ export function withAnnotations(
     notes.push({ at: note.atMs ?? Number.MAX_SAFE_INTEGER, order: Number.MAX_SAFE_INTEGER, text: `${stamp(note.atMs)}Note: ${note.text}` });
   }
   const sorted = (items: Item[]): string[] => items.sort((a, b) => a.at - b.at || a.order - b.order).map((item) => item.text);
-  return { ...transcript, notes: [...transcript.notes, ...sorted(notes)], tasks: [...transcript.tasks, ...sorted(tasks)] };
+  return {
+    ...transcript,
+    notes: [...transcript.notes, ...sorted(notes)],
+    tasks: [...transcript.tasks, ...sorted(tasks)],
+    ...(annotations.summary ? { meetingNotes: annotations.summary.text } : {}),
+  };
 }
 
 export function entryFor(transcript: Transcript, savedAt: number, ended: boolean, projectId: string | null = null): LibraryEntry {

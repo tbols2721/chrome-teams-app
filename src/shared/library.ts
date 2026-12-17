@@ -8,6 +8,7 @@ import {
   annotationsKey,
   entryFor,
   expiredIds,
+  hasAnnotations,
   isLibraryEntry,
   LIBRARY_INDEX_KEY,
   libraryItemKey,
@@ -41,7 +42,7 @@ export async function loadAnnotations(id: string): Promise<Annotations> {
 }
 
 export async function saveAnnotations(id: string, annotations: Annotations): Promise<void> {
-  if (annotations.notes.length === 0 && Object.keys(annotations.marks).length === 0) {
+  if (!hasAnnotations(annotations)) {
     await chrome.storage.local.remove(annotationsKey(id));
   } else {
     // The time lets the retention delete the notes of a transcript that is not in the library.

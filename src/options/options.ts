@@ -569,6 +569,12 @@ async function main(): Promise<void> {
       'With the header. The list comes from the People panel of a meeting and the attendance report of a recap.',
     ),
     toggle(
+      'Include the meeting notes of Ask AI (at the top)',
+      'meetingNotes',
+      false,
+      'The notes that Ask AI writes from a template in the side panel. Hide speaker names leaves them out, because they name people.',
+    ),
+    toggle(
       'Include screenshots of shared content',
       'screenshots',
       policy.screenshotsDisabled,

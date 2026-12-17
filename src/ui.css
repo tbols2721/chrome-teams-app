@@ -195,3 +195,12 @@ dialog.shot-dialog img { display: block; max-width: 100%; max-height: 80vh; marg
 .quick button.custom { border-color: var(--accent); }
 .quick button.custom.project { border-style: dashed; }
 .questions .question textarea, .questions > .stack textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
+
+/* The meeting notes of Ask AI. */
+details.notes-section { margin: 6px 0; }
+.meeting-notes { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); max-height: 420px; overflow: auto; }
+.meeting-notes h4 { margin: 10px 0 2px; font-size: 13px; }
+.meeting-notes h4:first-child { margin-top: 0; }
+.meeting-notes ul { margin: 2px 0; padding-left: 18px; }
+.meeting-notes p { margin: 2px 0; }
+.notes-section textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }

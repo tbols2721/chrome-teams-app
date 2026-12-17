@@ -1,6 +1,7 @@
 // Settings (the user sets them) and policy (the tenant admin sets it).
 // The values are checked each time, because storage can hold old or invalid data.
 
+import { notesTemplate } from './notes';
 import { FORMAT_IDS, isFormatId, type FormatId } from './exporters';
 import { AI_PROVIDERS, isModelId, PROVIDERS, type AiProvider } from './models';
 import { sanitizeQuestions, type CustomQuestion } from './questions';
@@ -19,6 +20,10 @@ export interface Settings {
   header: boolean;
   /** The participant list at the top of an export (with the header). */
   participants: boolean;
+  /** The meeting notes of Ask AI at the top of the exports. */
+  meetingNotes: boolean;
+  /** The last template of the meeting notes. */
+  notesTemplate: string;
   /** Screenshots of shared content in the exports (images in Word and Web page). */
   screenshots: boolean;
   /** Takes a screenshot when someone starts to share, and each time the shared content changes. */
@@ -79,6 +84,8 @@ export const DEFAULT_SETTINGS: Settings = {
   timestamps: true,
   header: true,
   participants: true,
+  meetingNotes: true,
+  notesTemplate: 'standard',
   screenshots: true,
   autoScreenshots: false,
   merge: true,
@@ -212,6 +219,8 @@ export function sanitizeSettings(raw: unknown): Settings {
     timestamps: bool(source.timestamps, DEFAULT_SETTINGS.timestamps),
     header: bool(source.header, DEFAULT_SETTINGS.header),
     participants: bool(source.participants, DEFAULT_SETTINGS.participants),
+    meetingNotes: bool(source.meetingNotes, DEFAULT_SETTINGS.meetingNotes),
+    notesTemplate: typeof source.notesTemplate === 'string' ? notesTemplate(source.notesTemplate).id : DEFAULT_SETTINGS.notesTemplate,
     screenshots: bool(source.screenshots, DEFAULT_SETTINGS.screenshots),
     autoScreenshots: bool(source.autoScreenshots, DEFAULT_SETTINGS.autoScreenshots),
     merge: bool(source.merge, DEFAULT_SETTINGS.merge),

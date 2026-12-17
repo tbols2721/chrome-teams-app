@@ -1,6 +1,7 @@
 // The side panel: the conversation, Ask AI, saved meetings and projects,
 // preview, filters, speaker aliases, export, file import, diagnostics.
 
+import { MAX_MEETING_NOTES, NOTES_TEMPLATES, notesBlocks, notesPlainText, notesPrompt, notesTemplate } from '../core/notes';
 import { quickQuestions } from '../core/questions';
 import { EXPORTERS, getExporter, type FormatId } from '../core/exporters';
 import { renderText } from '../core/exporters/text';
@@ -30,7 +31,7 @@ import { clear, el } from '../shared/dom';
 import { newMeetingText, send, type CaptureProgress, type CaptureResponse, type NewMeetingResponse, type ScreenshotResponse, type TabStatus } from '../shared/messages';
 import { ConversationView } from './conversation';
 import { ChatView, type AskContext, type Availability } from './chat';
-import { formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
+import { answerText, formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
 import { KEY_NAMES, loadKey } from '../shared/keys';
 import { PROVIDERS } from '../core/models';
 import { listParticipants, participantLine } from '../core/participants';
@@ -110,6 +111,7 @@ const participantsHint = el('p', { class: 'quiet small' });
 const participantsTitle = el('summary', { text: 'Participants' });
 const participantsSection = el('details', { class: 'participants-section', hidden: true }, [participantsTitle, participantsHint, participantsList]);
 const screenshotsCheck = el('input', { type: 'checkbox' });
+const meetingNotesCheck = el('input', { type: 'checkbox' });
 const mergeCheck = el('input', { type: 'checkbox' });
 const emailCheck = el('input', { type: 'checkbox' });
 const phoneCheck = el('input', { type: 'checkbox' });
@@ -167,6 +169,115 @@ const screenshotsView = new ScreenshotsView({
   },
 });
 const aiSection = el('details', { class: 'ai', attrs: { open: '' } }, [el('summary', {}, [aiTitle]), aiNotice, chat.element]);
+
+// --- Meeting notes ---------------------------------------------------------------
+
+const notesTitle = el('summary', { text: 'Meeting notes' });
+const notesHint = el('p', { class: 'quiet small' });
+const notesBody = el('div', { class: 'meeting-notes' });
+const notesTemplateSelect = el('select', { attrs: { 'aria-label': 'Template of the meeting notes' } });
+for (const template of NOTES_TEMPLATES) notesTemplateSelect.append(el('option', { value: template.id, text: template.label }));
+const writeNotesButton = el('button', { class: 'primary', text: 'Write notes' });
+const copyNotesButton = el('button', { text: 'Copy' });
+const editNotesButton = el('button', { text: 'Edit' });
+const notesEditor = el('textarea', { hidden: true, attrs: { 'aria-label': 'Meeting notes', rows: '14', maxlength: String(MAX_MEETING_NOTES) } });
+const saveNotesButton = el('button', { class: 'primary', text: 'Save', hidden: true });
+const cancelNotesButton = el('button', { text: 'Cancel', hidden: true });
+const deleteNotesButton = confirmButton('Delete', 'Delete now', () => void changeAnnotations(({ summary: _summary, ...rest }) => rest));
+const notesSection = el('details', { class: 'notes-section', hidden: true }, [
+  notesTitle,
+  notesHint,
+  notesBody,
+  notesEditor,
+  el('div', { class: 'row' }, [notesTemplateSelect, writeNotesButton, copyNotesButton, editNotesButton, saveNotesButton, cancelNotesButton, deleteNotesButton]),
+]);
+let notesShown = '';
+
+/** The meeting notes of the transcript that shows, from its annotations. */
+function renderMeetingNotes(): void {
+  const summary = annotationsReady && model ? annotations.summary : undefined;
+  notesSection.hidden = !model || (policy.aiDisabled && !summary);
+  notesTitle.textContent = summary ? `Meeting notes (${notesTemplate(summary.template).label})` : 'Meeting notes';
+  for (const button of [copyNotesButton, editNotesButton, deleteNotesButton]) button.hidden = !summary || !notesEditor.hidden;
+  writeNotesButton.textContent = summary ? 'Write again' : 'Write notes';
+  writeNotesButton.disabled = !aiReady || policy.aiDisabled;
+  notesTemplateSelect.disabled = writeNotesButton.disabled;
+  if (summary) {
+    const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(summary.createdAt));
+    notesHint.textContent = `${summary.model === 'edited' ? 'Edited by you' : `Written by ${summary.model}`} on ${when}. They go at the top of the exports.`;
+  } else {
+    notesHint.textContent = aiReady
+      ? 'Ask AI writes notes from a template: a summary, the decisions, the action items with owners, and more. They are saved with the meeting and go at the top of the exports.'
+      : 'Turn on Ask AI and add a key to write notes from a template. They are saved with the meeting and go at the top of the exports.';
+  }
+  const key = summary ? `${summary.createdAt}|${summary.text}` : '';
+  if (key === notesShown) return;
+  notesShown = key;
+  clear(notesBody);
+  if (!summary) return;
+  let list: HTMLUListElement | null = null;
+  for (const block of notesBlocks(summary.text)) {
+    if (block.kind === 'item') {
+      if (!list) {
+        list = el('ul');
+        notesBody.append(list);
+      }
+      list.append(el('li', { text: block.text }));
+      continue;
+    }
+    list = null;
+    notesBody.append(el(block.kind === 'heading' ? 'h4' : 'p', { text: block.text }));
+  }
+}
+
+/** Ask AI writes the notes from the selected template; the answer is saved with the meeting. */
+async function writeMeetingNotes(): Promise<void> {
+  if (!model) return;
+  const template = notesTemplate(notesTemplateSelect.value);
+  if (settings.notesTemplate !== template.id) void persist({ notesTemplate: template.id });
+  const id = transcriptId(model);
+  aiSection.open = true;
+  writeNotesButton.disabled = true;
+  const answer = await chat.ask(notesPrompt(template), `Meeting notes: ${template.label}`);
+  renderMeetingNotes();
+  if (!answer) return;
+  const text = answerText(answer).trim();
+  if (!model || transcriptId(model) !== id) {
+    setStatus('The notes were not saved: another meeting shows now. They are in the chat of that meeting.', 'error');
+    return;
+  }
+  if (!text) return;
+  await changeAnnotations((current) => ({ ...current, summary: { text, template: template.id, model: answer.model, createdAt: Date.now() } }));
+  notesSection.open = true;
+  setStatus('The meeting notes are saved with the meeting.', 'good');
+}
+
+function editMeetingNotes(editing: boolean): void {
+  notesEditor.hidden = !editing;
+  notesBody.hidden = editing;
+  saveNotesButton.hidden = !editing;
+  cancelNotesButton.hidden = !editing;
+  if (editing) {
+    notesEditor.value = annotations.summary?.text ?? '';
+    notesEditor.focus();
+  }
+  renderMeetingNotes();
+}
+
+writeNotesButton.addEventListener('click', () => void writeMeetingNotes());
+copyNotesButton.addEventListener('click', () => {
+  const text = annotations.summary?.text;
+  if (!text) return;
+  void copyText(notesPlainText(text).join('\n')).then((ok) => setStatus(ok ? 'Copied the meeting notes.' : 'The browser refused the copy.', ok ? 'good' : 'error'));
+});
+editNotesButton.addEventListener('click', () => editMeetingNotes(true));
+cancelNotesButton.addEventListener('click', () => editMeetingNotes(false));
+saveNotesButton.addEventListener('click', () => {
+  const text = notesEditor.value.trim();
+  void changeAnnotations(({ summary, ...rest }) =>
+    text ? { ...rest, summary: { text, template: summary?.template ?? 'standard', model: 'edited', createdAt: Date.now() } } : rest,
+  ).then(() => editMeetingNotes(false));
+});
 const projectFilter = el('select', { attrs: { 'aria-label': 'Show the meetings of' } });
 const activeProjectSelect = el('select', { attrs: { 'aria-label': 'New meetings go to' } });
 const savedBanner = el('div', { class: 'box saved-banner', hidden: true });
@@ -215,6 +326,8 @@ function renderControls(): void {
   headerCheck.checked = settings.header;
   participantsCheck.checked = settings.participants;
   participantsCheck.disabled = policy.participantsDisabled;
+  notesTemplateSelect.value = notesTemplate(settings.notesTemplate).id;
+  meetingNotesCheck.checked = settings.meetingNotes;
   screenshotsCheck.checked = settings.screenshots;
   screenshotsCheck.disabled = policy.screenshotsDisabled;
   screenshotButton.hidden = policy.screenshotsDisabled;
@@ -367,6 +480,7 @@ function renderDiagnostics(): void {
 
 function renderPreview(): void {
   current = null;
+  renderMeetingNotes();
   if (!model || !format) {
     preview.textContent = '';
     counts.textContent = '';
@@ -667,6 +781,7 @@ async function refreshAi(): Promise<void> {
   aiTitle.textContent = settings.aiEnabled ? `Ask ${PROVIDERS[settings.aiProvider].name}` : 'Ask AI';
   chat.setAvailability(availability);
   chat.renderQuick();
+  renderMeetingNotes();
   aiSection.hidden = policy.aiDisabled;
   conversation.setAsk(aiOn(settings, policy), availability.ready ? '' : availability.message);
 }
@@ -1000,6 +1115,7 @@ importButton.addEventListener('click', () => fileInput.click());
 newMeetingButton.addEventListener('click', () => void startNewMeeting());
 screenshotButton.addEventListener('click', () => void takeScreenshot());
 screenshotsCheck.addEventListener('change', () => void persist({ screenshots: screenshotsCheck.checked }));
+meetingNotesCheck.addEventListener('change', () => void persist({ meetingNotes: meetingNotesCheck.checked }));
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   if (file) void importFile(file);
@@ -1084,6 +1200,7 @@ app?.append(
   savedBanner,
   warnings,
   participantsSection,
+  notesSection,
   screenshotsView.element,
   conversationSection,
   aiSection,
@@ -1091,7 +1208,7 @@ app?.append(
   el('h2', { text: 'Format' }),
   el('div', { class: 'stack' }, [
     formatSelect,
-    el('div', { class: 'row' }, [check(timestampsCheck, 'Timestamps'), check(headerCheck, 'Header'), check(participantsCheck, 'Participants'), check(screenshotsCheck, 'Screenshots'), check(mergeCheck, 'Join lines of one speaker')]),
+    el('div', { class: 'row' }, [check(timestampsCheck, 'Timestamps'), check(headerCheck, 'Header'), check(participantsCheck, 'Participants'), check(meetingNotesCheck, 'Meeting notes'), check(screenshotsCheck, 'Screenshots'), check(mergeCheck, 'Join lines of one speaker')]),
   ]),
   el('h2', { text: 'Filter the export' }),
   el('div', { class: 'stack' }, [el('div', { class: 'row spread' }, [fromInput, toInput]), searchInput]),

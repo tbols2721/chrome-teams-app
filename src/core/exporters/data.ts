@@ -1,5 +1,6 @@
 // Data exporters: JSON, CSV, and DOCX.
 
+import { notesBlocks } from '../notes';
 import type { Transcript } from '../model';
 import { speakerName } from '../model';
 import { formatDuration, formatShort, isoDate } from '../time';
@@ -138,6 +139,14 @@ export function renderDocx(transcript: Transcript, options: ExportOptions): Uint
     for (const item of items) body.push(paragraph(run(`\u2022 ${item}`), 40));
     body.push(paragraph('', 160));
   };
+  if (transcript.meetingNotes) {
+    body.push(paragraph(run('Meeting notes', { bold: true, size: 28 }), 80));
+    for (const block of notesBlocks(transcript.meetingNotes)) {
+      if (block.kind === 'heading') body.push(paragraph(run(block.text, { bold: true, size: 24 }), 40));
+      else body.push(paragraph(run(block.kind === 'item' ? `\u2022 ${block.text}` : block.text), 40));
+    }
+    body.push(paragraph('', 160));
+  }
   section('Notes and bookmarks', transcript.notes);
   section('Action items', transcript.tasks);
 

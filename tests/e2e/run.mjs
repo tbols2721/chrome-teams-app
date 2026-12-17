@@ -656,12 +656,32 @@ try {
   assert.equal(kpiInput[kpiInput.length - 1].content, 'Which KPIs did Northwind mention?');
   await aiPanel.locator('.chat .question', { hasText: 'KPIs' }).waitFor();
   await aiPanel.locator('.chat .answer').nth(3).locator('.cite').waitFor();
+  // Meeting notes: Ask AI writes them from a template; they are saved with the meeting and go at the top of the export.
+  await aiPanel.locator('summary', { hasText: 'Meeting notes' }).click();
+  await aiPanel.getByLabel('Template of the meeting notes').selectOption('client');
+  await aiPanel.getByRole('button', { name: 'Write notes' }).click();
+  await aiPanel.getByText('The meeting notes are saved with the meeting.').waitFor();
+  const notesPrompt = openaiRequests[2].body.input.at(-1).content;
+  assert.match(notesPrompt, /"Action items: our side"/, 'the template goes with the question');
+  const notesId = (await local('library:index')).find((entry) => entry.projectId === projectId).id;
+  const savedNotes = (await local(`notes:${notesId}`)).summary;
+  assert.equal(savedNotes.template, 'client');
+  assert.match(savedNotes.text, /The action item is on the second line/);
+  await aiPanel.locator('summary', { hasText: 'Meeting notes (Client status)' }).waitFor();
+  await poll(() => aiPanel.locator('pre[aria-label="Preview"]').innerText(), (text) => /Meeting notes/.test(text), 'the export has the meeting notes');
+  // Edit: the user's text replaces the notes.
+  await aiPanel.getByRole('button', { name: 'Edit', exact: true }).click();
+  await aiPanel.locator('textarea[aria-label="Meeting notes"]').fill('## Summary\nInvented edited summary.');
+  await aiPanel.getByRole('button', { name: 'Save', exact: true }).click();
+  await aiPanel.getByText(/^Edited by you on /).waitFor();
+  assert.equal((await local(`notes:${notesId}`)).summary.text, '## Summary\nInvented edited summary.');
+  await poll(() => aiPanel.locator('pre[aria-label="Preview"]').innerText(), (text) => text.includes('Invented edited summary.'), 'the export has the edited notes');
   // The panel notices when the ChatGPT key is removed or added in Options, without a reload.
   await worker.evaluate(() => chrome.storage.local.remove('ai:key:openai'));
   await aiPanel.getByText('Add your OpenAI API key in Options > Ask AI.').first().waitFor();
   await worker.evaluate(() => chrome.storage.local.set({ 'ai:key:openai': 'sk-test-e2e-openai' }));
   await poll(() => aiPanel.getByText('Add your OpenAI API key in Options > Ask AI.').count(), (count) => count === 0, 'the panel sees the key again');
-  step('with ChatGPT selected, the panel asks OpenAI after its notice; a line number becomes a source that goes to the line; quick questions of the user and the project send their question; the panel follows the key in Options');
+  step('with ChatGPT selected, the panel asks OpenAI after its notice; a line number becomes a source that goes to the line; quick questions of the user and the project send their question; meeting notes from a template are saved, exported, and edited; the panel follows the key in Options');
 
   // Delete the meeting: its chat goes with it.
   await aiPanel.locator('.library .saved').getByRole('button', { name: 'Delete' }).click();

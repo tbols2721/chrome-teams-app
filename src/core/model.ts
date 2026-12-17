@@ -56,6 +56,8 @@ export interface Transcript {
   participants?: Participant[];
   /** Screenshots of shared content, by time. The images are in their own storage keys. */
   screenshots?: Screenshot[];
+  /** Meeting notes that Ask AI wrote (and the user may have edited), from the annotations. */
+  meetingNotes?: string;
 }
 
 /** One row as a capture source reads it, before the model is built. */
@@ -221,7 +223,8 @@ export function isTranscript(value: unknown): value is Transcript {
   const screenshotsOk =
     value.screenshots === undefined ||
     (Array.isArray(value.screenshots) && value.screenshots.every((item) => isRecord(item) && typeof item.id === 'string' && typeof item.takenAt === 'number'));
-  return speakersOk && segmentsOk && participantsOk && screenshotsOk;
+  const notesOk = value.meetingNotes === undefined || typeof value.meetingNotes === 'string';
+  return speakersOk && segmentsOk && participantsOk && screenshotsOk && notesOk;
 }
 
 export function speakerName(transcript: Transcript, id: string): string {

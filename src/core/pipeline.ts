@@ -25,6 +25,8 @@ export function prepare(
   transcript = applyAliases(transcript, settings.aliases, settings.anonymize);
   // After the aliases, so the names match; before the redaction, so it covers the notes.
   if (annotations) transcript = withAnnotations(transcript, annotations, filter);
+  // The meeting notes are free text that names people: Hide speaker names cannot rename them all, so they stay out.
+  if (settings.anonymize) delete transcript.meetingNotes;
   const result = applyRedaction(transcript, {
     email: settings.redactEmail || policy.forceRedaction,
     phone: settings.redactPhone || policy.forceRedaction,
@@ -82,6 +84,7 @@ export function renderExport(prepared: Transcript, format: FormatId, settings: S
   // JSON has no header: the participant option applies to its data.
   const data: Transcript = { ...prepared };
   if (!settings.participants) delete data.participants;
+  if (!settings.meetingNotes) delete data.meetingNotes;
   if (!settings.screenshots) delete data.screenshots;
   return {
     format,

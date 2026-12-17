@@ -105,6 +105,7 @@ export function applyRedaction(transcript: Transcript, rules: RedactionRules): R
   for (const segment of result.segments) segment.text = redact(segment.text);
   result.notes = result.notes.map(redact);
   result.tasks = result.tasks.map(redact);
+  if (result.meetingNotes) result.meetingNotes = redact(result.meetingNotes);
   if (result.participants) {
     result.participants = result.participants.map((participant) => {
       const next = { ...participant, name: redact(participant.name) };
