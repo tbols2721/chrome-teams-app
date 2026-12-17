@@ -539,9 +539,31 @@ Your marks and notes:
 
 ## Saved meetings
 
-**Saved meetings** is a library on this computer. Caption recordings save to it automatically
-(every 15 seconds and at the end of the meeting). Open the **Saved meetings** section in the
+**Saved meetings** is a library on this computer. Open the **Saved meetings** section in the
 side panel to see the list, newest first, with the date, line count, duration, and project.
+
+### What is saved automatically
+
+Not every transcript is saved by itself:
+
+| Transcript | Saved automatically? |
+| --- | --- |
+| A live meeting recorded from the captions | **Yes.** Every 15 seconds while the captions run, and once more when the meeting ends or you select **New meeting**. The participant list and the screenshots are saved with it. If the tab or the browser closes, you lose at most the last 15 seconds. |
+| A recap transcript that you capture after the meeting | **No.** It stays until the tab closes. Select **Save to library** in the side panel to keep it. |
+| A file that you import | **No.** Select **Save to library** to keep it. |
+| A file that you download | It is in your Downloads folder. A download does not save the meeting in the library. |
+
+A live meeting is recorded only when the live captions are on in Teams. When they are off, the
+page control warns you and offers **Turn on captions**. See
+[Record the live captions of a meeting](#record-the-live-captions-of-a-meeting).
+
+Automatic saving is on by default. It is off when:
+
+- you turn off **Options > Saved meetings > Save caption recordings on this computer**;
+- you turn off **Options > Live captions > Record the live captions of a meeting**;
+- your admin turns off the library (`libraryDisabled`) or export (`exportDisabled`).
+
+### Work with saved meetings
 
 | Action | How |
 | --- | --- |
@@ -1104,6 +1126,11 @@ teams.microsoft.com or teams.cloud.microsoft, or grant the site in **More sites*
 **The capture says lines are missing.**
 Capture again, and do not scroll the transcript panel while the capture runs. For a long
 meeting, try [network capture](#network-capture-experimental).
+
+**Are all my meetings saved automatically?**
+Live meetings recorded from the captions are (every 15 seconds and at the end). A recap
+transcript that you capture after the meeting, or a file that you import, is not: select
+**Save to library**. See [What is saved automatically](#what-is-saved-automatically).
 
 **Live captions are on, but the line count stays at 0.**
 Check that the captions show on the screen. Teams may have changed its caption markup: copy the
