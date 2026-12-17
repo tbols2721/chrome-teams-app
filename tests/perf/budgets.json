@@ -1,0 +1,19 @@
+{
+  "// sizes": "Sizes are the same on each machine: a budget a little above the size now.",
+  "startup JS: side panel": 260,
+  "startup JS: options": 180,
+  "startup JS: content script": 210,
+  "live: read one update, size": 8,
+  "// times": "Times change with the machine (CI is slower and noisier): a budget well above the time now, so that it catches a large regression, not noise.",
+  "open side panel (ready mark)": 250,
+  "import 3000 lines (wall)": 1500,
+  "option change, txt (CPU)": 300,
+  "option change, docx (CPU)": 300,
+  "download Word, 3000 lines (wall)": 800,
+  "live: read all of the transcript": 100,
+  "live: read one update": 20,
+  "live, 3000+ lines: side panel CPU": 150,
+  "live, 3000+ lines: Teams page CPU": 150,
+  "search 30x1000 lines, first (wall)": 3000,
+  "search 30x1000 lines, warm (wall)": 600
+}

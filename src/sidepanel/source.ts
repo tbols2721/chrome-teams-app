@@ -5,7 +5,8 @@
 import type { LibraryEntry } from '../core/library';
 import { isTranscript, type Transcript } from '../core/model';
 import { loadItem } from '../shared/library';
-import { send, type TabStatus } from '../shared/messages';
+import { applyPatch } from '../core/sync';
+import { send, type ModelReply, type TabStatus } from '../shared/messages';
 import { syncAnnotations } from './annotations';
 import { emit, state } from './state';
 import { setStatus } from './ui';
@@ -49,6 +50,34 @@ export function adoptFresh(next: Transcript): void {
   renderNow();
 }
 
+/** The transcript of the tab as the worker has it, by revision: the next read gets only the lines after the ones that stay. */
+let tabCopy: { tabId: number; rev: number; model: Transcript } | null = null;
+
+/** The transcript of a reply, with the lines of the copy that it keeps. Undefined: the copy does not fit; read all of it. */
+function readReply(tabId: number, reply: ModelReply): Transcript | null | undefined {
+  const base = tabCopy?.tabId === tabId ? tabCopy : null;
+  // An answer to an older read (reads can cross): the copy has a newer revision.
+  if (base && reply.rev < base.rev) return base.model;
+  if (reply.keep > 0 && (!base || reply.keep > base.model.segments.length)) return undefined;
+  const model = base && reply.keep > 0 ? applyPatch(base.model, reply.keep, reply.model) : reply.model;
+  if (!isTranscript(model)) return null;
+  tabCopy = { tabId, rev: reply.rev, model };
+  return model;
+}
+
+async function readTab(tabId: number): Promise<Transcript | null> {
+  const since = tabCopy?.tabId === tabId ? tabCopy.rev : undefined;
+  const reply = await send<ModelReply | null>({ type: 'get-model', tabId, ...(since === undefined ? {} : { since }) });
+  if (!reply) {
+    if (tabCopy?.tabId === tabId) tabCopy = null;
+    return null;
+  }
+  const model = readReply(tabId, reply);
+  if (model !== undefined) return model;
+  tabCopy = null;
+  return readTab(tabId);
+}
+
 /** Reads the transcript of the active tab (live: a caption update of the tab). */
 export async function refreshFromTab(live = false): Promise<void> {
   // A saved meeting stays until the user goes back to the tab.
@@ -59,10 +88,10 @@ export async function refreshFromTab(live = false): Promise<void> {
   state.tabId = nextTab;
   if (state.tabId === null) return;
   state.tabStatus = (await send<TabStatus>({ type: 'tab-status', tabId: state.tabId })) ?? null;
-  const stored = await send<Transcript | null>({ type: 'get-model', tabId: state.tabId });
-  // The user opened a saved meeting while this read ran.
-  if (state.viewingSaved) return;
-  const next = stored && isTranscript(stored) ? stored : null;
+  const tabId = state.tabId;
+  const next = await readTab(tabId);
+  // The user opened a saved meeting, or another tab, while this read ran.
+  if (state.viewingSaved || state.tabId !== tabId) return;
   const model = state.model;
   const sameRecording =
     next !== null &&

@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "node tests/e2e/run.mjs",
+    "perf": "node tests/perf/run.mjs --check",
     "update-models": "node --experimental-strip-types --no-warnings scripts/update-models.ts"
   },
   "devDependencies": {

@@ -39,7 +39,7 @@ function sentence(index) {
 const results = {};
 function record(name, value, unit) {
   results[name] = { value: Math.round(value * 10) / 10, unit };
-  console.log(`${name.padEnd(34)} ${String(results[name].value).padStart(9)} ${unit}`);
+  console.log(`${name.padEnd(40)} ${String(results[name].value).padStart(9)} ${unit}`);
 }
 
 const context = await chromium.launchPersistentContext(mkdtempSync(path.join(tmpdir(), 'recap-perf-')), {
@@ -265,25 +265,41 @@ try {
   await meeting.waitForTimeout(LIVE_SECONDS * 1000);
   await stopProfile(liveCpu, 'live side panel');
   if (profile) {
+    await startProfile(pageCpu);
+    await meeting.waitForTimeout(6000);
+    await stopProfile(pageCpu, 'live Teams page (content script)');
     await startTrace(liveCpu);
     await meeting.waitForTimeout(6000);
     await stopTrace(liveCpu, 'live side panel, 6 s');
   }
   const linesAfter = await lineCount();
   assert.ok(linesAfter > linesBefore, `new lines arrived (${linesBefore} -> ${linesAfter})`);
-  // One read of the transcript of the tab, as the side panel does at each update.
+  // The reads of the side panel: all of the transcript (when it opens), and one update (the lines after the ones it has).
   const transfer = await livePanel.evaluate(async (tab) => {
-    const times = [];
-    let size = 0;
-    for (let run = 0; run < 10; run += 1) {
-      const started = performance.now();
-      const model = await chrome.runtime.sendMessage({ type: 'get-model', tabId: tab });
-      times.push(performance.now() - started);
-      size = JSON.stringify(model).length;
+    const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+    const full = [];
+    const update = [];
+    let fullSize = 0;
+    let updateSize = 0;
+    for (let run = 0; run < 5; run += 1) {
+      let started = performance.now();
+      const all = await chrome.runtime.sendMessage({ type: 'get-model', tabId: tab });
+      full.push(performance.now() - started);
+      fullSize = JSON.stringify(all).length;
+      // The next revision: a new caption, a second later.
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      started = performance.now();
+      const next = await chrome.runtime.sendMessage({ type: 'get-model', tabId: tab, since: all.rev });
+      update.push(performance.now() - started);
+      updateSize = Math.max(updateSize, JSON.stringify(next).length);
+      if (next.rev === all.rev || next.keep === 0) throw new Error(`no update with kept lines (rev ${next.rev}, keep ${next.keep})`);
     }
-    return { ms: times.sort((a, b) => a - b)[5], size };
+    return { full: median(full), update: median(update), fullSize, updateSize };
   }, tabId);
-  record(`live: read the transcript (${Math.round(transfer.size / 1024)} KB)`, transfer.ms, 'ms');
+  record('live: read all of the transcript', transfer.full, 'ms');
+  record('live: read all of the transcript, size', transfer.fullSize / 1024, 'KB');
+  record('live: read one update', transfer.update, 'ms');
+  record('live: read one update, size', transfer.updateSize / 1024, 'KB');
   record(`live, ${LONG}+ lines: side panel CPU`, ((await cpu(liveCpu)) - panelBefore) / LIVE_SECONDS, 'ms/s');
   record(`live, ${LONG}+ lines: Teams page CPU`, ((await cpu(pageCpu)) - pageBefore) / LIVE_SECONDS, 'ms/s');
   await meeting.close();
@@ -320,6 +336,8 @@ try {
   watch(searchPanel);
   await searchPanel.goto(panelUrl);
   await searchPanel.getByText(/^Saved meetings \(\d+\)$/).click();
+  // The live meeting's last save can still change the library, and a change repeats the search at once.
+  await searchPanel.waitForTimeout(2000);
   const box = searchPanel.getByLabel('Search all saved meetings');
   started = Date.now();
   await box.fill('"item 42."');

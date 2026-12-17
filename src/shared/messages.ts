@@ -61,14 +61,16 @@ export type CaptureResponse = { ok: true; model: Transcript } | { ok: false; err
 /** Content script or extension page to service worker. */
 export type WorkerRequest =
   | { type: 'panel-state'; state: FrameState }
-  | { type: 'model-captured'; model: Transcript; live?: boolean }
+  /** With base, model has only the lines after the first base.keep lines of revision base.rev (core/sync.ts). */
+  | { type: 'model-captured'; model: Transcript; live?: boolean; base?: { rev: number; keep: number } }
   | { type: 'open-panel' }
   | { type: 'progress'; progress: CaptureProgress }
   | { type: 'tab-status'; tabId: number }
   | { type: 'capture'; tabId: number; force?: boolean }
   | { type: 'cancel'; tabId: number }
   | { type: 'quick'; tabId: number; action: QuickAction }
-  | { type: 'get-model'; tabId: number }
+  /** since: the revision that the side panel has; the reply then has only the lines after the part it keeps. */
+  | { type: 'get-model'; tabId: number; since?: number }
   | { type: 'set-model'; tabId: number; model: Transcript }
   | { type: 'captions-save'; snapshot: CaptionSnapshot | null; previous?: boolean }
   | { type: 'captions-load' }
@@ -97,6 +99,19 @@ export interface TabStatus {
 
 /** Service worker to extension pages. */
 export type Broadcast = { type: 'model-updated'; tabId: number; live?: boolean };
+
+/** The answer to model-captured. ok false: the worker does not have the base revision; send all of the transcript. */
+export interface ModelStored {
+  ok: boolean;
+  rev: number | null;
+}
+
+/** The answer to get-model: model has only the lines after the first keep lines of revision since. */
+export interface ModelReply {
+  rev: number;
+  keep: number;
+  model: Transcript;
+}
 
 export const NO_FRAME_STATE: FrameState = { found: false, adapter: null, network: false, captions: 0 };
 

@@ -14,13 +14,16 @@ import {
   serial,
   writeTranscriptNow,
 } from '../shared/library';
-import type { Transcript } from '../core/model';
+import { isTranscript, type Transcript } from '../core/model';
+import { addStep, applyPatch, keepSince, nextRevision, tail, type RevisionStep } from '../core/sync';
 import {
   NO_FRAME_STATE,
   type Broadcast,
   type CaptureResponse,
   type ContentRequest,
   type FrameState,
+  type ModelReply,
+  type ModelStored,
   type NewMeetingResponse,
   type ScreenshotResponse,
   type TabStatus,
@@ -37,6 +40,7 @@ type FrameMap = Record<string, FrameState>;
 
 const framesKey = (tabId: number): string => `frames:${tabId}`;
 const modelKey = (tabId: number): string => `model:${tabId}`;
+const modelRevKey = (tabId: number): string => `modelRev:${tabId}`;
 // The live captions of each frame of a tab. A page load does not clear them,
 // so a reload in a meeting keeps them. "previous" is an earlier meeting in the tab.
 const captionsKey = (tabId: number, frameId: number, previous = false): string =>
@@ -76,10 +80,89 @@ function setFrameState(tabId: number, frameId: number, state: FrameState): Promi
   return frameChain;
 }
 
-async function storeModel(tabId: number, model: Transcript, live = false): Promise<void> {
-  await chrome.storage.session.set({ [modelKey(tabId)]: model });
+// The transcript of each tab. In a meeting it changes each second, so the
+// worker keeps it in memory with its revision (see core/sync.ts), and writes
+// a live one to session storage at most every few seconds. Session storage is
+// for a restart of the worker; the content script then sends it all again.
+
+interface TabModel {
+  rev: number;
+  model: Transcript;
+  steps: RevisionStep[];
+}
+
+const tabModels = new Map<number, TabModel>();
+const persistTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const LIVE_PERSIST_MS = 5000;
+
+let modelChain: Promise<unknown> = Promise.resolve();
+
+/** The model operations run one after the other: a patch applies to exactly the revision it names. */
+function withModels<T>(run: () => Promise<T>): Promise<T> {
+  const result = modelChain.then(run);
+  modelChain = result.catch(() => undefined);
+  return result;
+}
+
+async function tabModel(tabId: number): Promise<TabModel | null> {
+  const cached = tabModels.get(tabId);
+  if (cached) return cached;
+  const stored = await chrome.storage.session.get([modelKey(tabId), modelRevKey(tabId)]);
+  const model: unknown = stored[modelKey(tabId)];
+  if (!isTranscript(model)) return null;
+  const savedRev: unknown = stored[modelRevKey(tabId)];
+  const rev = typeof savedRev === 'number' ? savedRev : nextRevision(0);
+  const entry = { rev, model, steps: [{ rev, keep: 0 }] };
+  tabModels.set(tabId, entry);
+  return entry;
+}
+
+async function persistModel(tabId: number): Promise<void> {
+  clearTimeout(persistTimers.get(tabId));
+  persistTimers.delete(tabId);
+  const entry = tabModels.get(tabId);
+  if (entry) await chrome.storage.session.set({ [modelKey(tabId)]: entry.model, [modelRevKey(tabId)]: entry.rev });
+}
+
+async function forgetModel(tabId: number): Promise<void> {
+  clearTimeout(persistTimers.get(tabId));
+  persistTimers.delete(tabId);
+  tabModels.delete(tabId);
+  await chrome.storage.session.remove([modelKey(tabId), modelRevKey(tabId)]);
+}
+
+/** Stores a new revision (keep: the lines it shares with the one before) and tells the side panels. Run it in withModels. */
+async function storeModel(tabId: number, model: Transcript, live = false, keep = 0): Promise<number> {
+  const previous = await tabModel(tabId);
+  const rev = nextRevision(previous?.rev ?? 0);
+  tabModels.set(tabId, { rev, model, steps: addStep(previous?.steps ?? [], { rev, keep }) });
+  if (!live) await persistModel(tabId);
+  else if (!persistTimers.has(tabId)) persistTimers.set(tabId, setTimeout(() => void persistModel(tabId), LIVE_PERSIST_MS));
   const broadcast: Broadcast = { type: 'model-updated', tabId, live };
   chrome.runtime.sendMessage(broadcast).catch(() => undefined);
+  return rev;
+}
+
+/** A transcript from a content script: all of it, or the lines after the part of a revision that the worker has. */
+function modelCaptured(tabId: number, message: Extract<WorkerRequest, { type: 'model-captured' }>): Promise<ModelStored> {
+  return withModels(async () => {
+    if (!message.base) return { ok: true, rev: await storeModel(tabId, message.model, message.live) };
+    const entry = await tabModel(tabId);
+    const { rev, keep } = message.base;
+    // Not the revision that the content script built on (a restart, or another transcript in between): it sends all.
+    if (!entry || entry.rev !== rev || keep > entry.model.segments.length) return { ok: false, rev: null };
+    return { ok: true, rev: await storeModel(tabId, applyPatch(entry.model, keep, message.model), message.live, keep) };
+  });
+}
+
+/** The transcript of a tab for a side panel: the lines after the part of revision since that it has, or all. */
+function modelFor(tabId: number, since: number | undefined): Promise<ModelReply | null> {
+  return withModels(async () => {
+    const entry = await tabModel(tabId);
+    if (!entry) return null;
+    const keep = since === undefined ? 0 : (keepSince(entry.steps, since, { rev: entry.rev, lines: entry.model.segments.length }) ?? 0);
+    return { rev: entry.rev, keep, model: tail(entry.model, keep) };
+  });
 }
 
 async function sendToTab<T>(tabId: number, message: ContentRequest, frameId?: number): Promise<T | undefined> {
@@ -112,7 +195,7 @@ async function captureTab(tabId: number, force: boolean): Promise<CaptureRespons
  */
 async function newMeeting(tabId: number): Promise<NewMeetingResponse> {
   const response = await sendToTab<NewMeetingResponse>(tabId, { type: 'rx-new-meeting' });
-  await chrome.storage.session.remove(modelKey(tabId));
+  await withModels(() => forgetModel(tabId));
   const broadcast: Broadcast = { type: 'model-updated', tabId };
   chrome.runtime.sendMessage(broadcast).catch(() => undefined);
   return response ?? { ok: true, lines: 0, saved: false };
@@ -131,10 +214,9 @@ async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSend
       if (senderTab !== undefined) await setFrameState(senderTab, sender.frameId ?? 0, message.state);
       return { ok: true };
     case 'model-captured':
-      if (senderTab !== undefined) await storeModel(senderTab, message.model, message.live);
-      return { ok: true };
+      return senderTab === undefined ? { ok: false, rev: null } : modelCaptured(senderTab, message);
     case 'set-model':
-      await storeModel(message.tabId, message.model);
+      await withModels(() => storeModel(message.tabId, message.model));
       return { ok: true };
     case 'captions-save': {
       if (senderTab === undefined) return { ok: false };
@@ -203,16 +285,13 @@ async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSend
     case 'keyword-alert':
       if (senderTab !== undefined) await notifyKeyword(senderTab, sender.tab?.windowId, message);
       return { ok: true };
-    case 'get-model': {
-      const stored = await chrome.storage.session.get(modelKey(message.tabId));
-      return stored[modelKey(message.tabId)] ?? null;
-    }
+    case 'get-model':
+      return modelFor(message.tabId, message.since);
     case 'tab-status': {
       const frames = await getFrames(message.tabId);
-      const stored = await chrome.storage.session.get(modelKey(message.tabId));
       const status: TabStatus = {
         state: bestFrame(frames)?.state ?? NO_FRAME_STATE,
-        hasModel: stored[modelKey(message.tabId)] !== undefined,
+        hasModel: (await withModels(() => tabModel(message.tabId))) !== null,
       };
       return status;
     }
@@ -371,9 +450,12 @@ chrome.permissions.onRemoved.addListener(syncScripts);
 onStoreChanged(syncScripts);
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  void chrome.storage.session.get(null).then((all) => {
-    const captionKeys = Object.keys(all).filter((key) => key.startsWith(`captions:${tabId}:`));
-    return chrome.storage.session.remove([framesKey(tabId), modelKey(tabId), ...captionKeys]);
+  void withModels(() => forgetModel(tabId));
+  // The key names only: a read of all values would copy every recording of the session.
+  const keys = chrome.storage.session.getKeys ? chrome.storage.session.getKeys() : chrome.storage.session.get(null).then(Object.keys);
+  void keys.then((names) => {
+    const captionKeys = names.filter((key) => key.startsWith(`captions:${tabId}:`));
+    return chrome.storage.session.remove([framesKey(tabId), ...captionKeys]);
   });
 });
 

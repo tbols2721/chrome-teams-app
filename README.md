@@ -54,8 +54,9 @@ Version 0.6.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 208 tests pass. |
+| Unit and DOM tests | 219 tests pass. |
 | Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, the participant list, screenshots of a shared screen, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
+| Speed test | Passes its budgets. It times the side panel with a 3,000-line meeting (open, import, option changes, Word download, live updates, search across 30 saved meetings) with the same mock pages. The times are from a test machine, not from a live meeting. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
 | Participant list (People panel, attendance report) | Passes on mock pages only. Not yet tested on a live Teams meeting or recap. |

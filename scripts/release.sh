@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds a release ZIP for the Chrome Web Store, with a SHA-256 checksum.
 # Usage: scripts/release.sh [--e2e]
-#   --e2e   also run the browser test (needs Chrome for Testing or Chromium)
+#   --e2e   also run the browser test and the speed test with its budgets
+#           (needs Chrome for Testing or Chromium)
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -26,6 +27,7 @@ npm test
 npm run build
 if [[ "${run_e2e}" == true ]]; then
   npm run e2e
+  npm run perf
 fi
 
 mkdir -p release

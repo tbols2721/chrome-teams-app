@@ -2,7 +2,8 @@
 
 import { checkCompleteness } from '../core/completeness';
 import { getExporter } from '../core/exporters';
-import { buildTranscript, type RawRow, type Transcript } from '../core/model';
+import { buildTranscript, type RawRow, type Segment, type Transcript } from '../core/model';
+import { commonPrefix, tail } from '../core/sync';
 import { parseTranscriptPayload } from '../core/parsers';
 import { prepare, renderExport } from '../core/pipeline';
 import {
@@ -24,6 +25,7 @@ import {
   type CaptureResponse,
   type ContentRequest,
   type FrameState,
+  type ModelStored,
   type NewMeetingResponse,
   type QuickAction,
   type ScreenshotResponse,
@@ -451,15 +453,37 @@ function newMeetingByUser(): NewMeetingResponse {
   return result;
 }
 
+/** The lines that the worker has, by revision: the next push sends only the lines after the ones that did not change. */
+let pushed: { rev: number; segments: Segment[] } | null = null;
+let pushing = false;
+
+async function pushLive(): Promise<void> {
+  const model = captionModel();
+  const keep = pushed ? commonPrefix(pushed.segments, model.segments) : 0;
+  const base = pushed ? { rev: pushed.rev, keep } : undefined;
+  pushing = true;
+  try {
+    let stored = await send<ModelStored>({ type: 'model-captured', model: base ? tail(model, keep) : model, live: true, ...(base ? { base } : {}) });
+    // The worker did not have the revision (it restarted, or a capture came in between): send all of it.
+    if (base && stored && !stored.ok) stored = await send<ModelStored>({ type: 'model-captured', model, live: true });
+    pushed = stored?.ok && stored.rev !== null ? { rev: stored.rev, segments: model.segments } : null;
+  } finally {
+    pushing = false;
+  }
+}
+
 /** Sends the captions to the side panel, which shows them as they arrive. */
 function scheduleLivePush(): void {
   if (captionLiveTimer !== undefined) return;
   captionLiveTimer = setTimeout(() => {
     captionLiveTimer = undefined;
-    // A recap panel in this frame is the transcript. Do not replace it.
-    if (recorder.count > 0 && (captionsLive || !panel)) {
-      void send({ type: 'model-captured', model: captionModel(), live: true });
+    // One push at a time: the next one builds on the revision of this one.
+    if (pushing) {
+      scheduleLivePush();
+      return;
     }
+    // A recap panel in this frame is the transcript. Do not replace it.
+    if (recorder.count > 0 && (captionsLive || !panel)) void pushLive();
   }, CAPTION_LIVE_INTERVAL_MS);
 }
 

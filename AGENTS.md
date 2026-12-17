@@ -25,7 +25,8 @@ Its promises to users, which every change must keep:
 ```text
 src/
   core/         pure logic: model, time, transforms, exporters, parsers, settings,
-                library (ids, projects, retention), ai (Claude request and answer),
+                library (ids, projects, retention), sync (live updates),
+                ai (Claude request and answer),
                 ai-openai (OpenAI request and answer), models + models.json (providers,
                 model list), model-filter (shared with scripts/update-models.ts),
                 participants (roster and attendance entries, merge, export lines),
@@ -56,6 +57,7 @@ tests/
   unit/         Vitest, node environment
   dom/          Vitest, jsdom (`// @vitest-environment jsdom`)
   e2e/run.mjs   Playwright with the built extension in Chrome for Testing
+  perf/run.mjs  speed test (budgets.json: the limits)
   fixtures/     mock Teams pages. Synthetic content only.
 scripts/        build.sh, release.sh, make-icons.py, update-models.ts
 .github/workflows/build.yml   CI and releases
@@ -70,6 +72,7 @@ npm run typecheck         # tsc --noEmit
 npm test                  # unit and DOM tests (Vitest)
 npm run build             # esbuild into dist/
 CHROME=/path/to/chrome npm run e2e   # browser test; needs a build first
+CHROME=/path/to/chrome npm run perf  # speed test against tests/perf/budgets.json; needs a build
 scripts/release.sh --e2e  # everything, then release/recap-export-<version>.zip and .sha256
 ANTHROPIC_API_KEY=... OPENAI_API_KEY=... npm run update-models   # refresh src/core/models.json
 ```
@@ -108,6 +111,11 @@ Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by 
   (the model list of the user's last refresh), `shot:<id>` (a screenshot, a JPEG data URL) and
   `shots:index` (screenshot ids with their times, for the clean-up), `library:deleted` (session). Deleting a meeting must
   delete its `notes:`, `chat:`, and `shot:` keys too; retention and the `libraryDisabled` purge cover them.
+- **Live updates send only what changed.** In a meeting, the content script sends the captions
+  each second. The worker keeps each tab's transcript in memory with a revision
+  (`src/core/sync.ts`); `model-captured` with `base` and `get-model` with `since` carry only the
+  lines after the ones that stayed. When a side does not have the revision, it sends or asks for
+  all of it. Do not send the whole transcript on each update again.
 - **Content security policy**: `connect-src https://api.anthropic.com https://api.openai.com`
   for extension pages. Do not add other hosts. Do not call the AI APIs from the content script
   or the service worker, and never send an API key to a page.
@@ -174,6 +182,11 @@ Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by 
   `context.route('https://api.openai.com/**')` (streamed answers from server-sent events).
   The page control is in a closed shadow root; the test reads it through the DevTools protocol
   (`widgetText`, `widgetClick`).
+- **Speed:** `tests/perf/run.mjs` measures the startup code, the panel with 3,000 lines, live
+  updates, and the search; `--check` compares with `tests/perf/budgets.json` (`release.sh --e2e`
+  and CI run it). Sizes have tight budgets, times loose ones (CI is noisy). `--profile` prints the
+  functions that take the time. A change that makes something slower raises its budget only
+  with a reason in the commit.
 - jsdom has no layout: stub `Element.prototype.scrollIntoView` in DOM tests that need it.
 - Time and date code must pass in other time zones: `TZ=Asia/Tokyo npm test`,
   `TZ=Pacific/Kiritimati npm test`.
