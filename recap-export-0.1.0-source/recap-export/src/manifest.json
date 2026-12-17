@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Recap Export",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Export Microsoft Teams meeting transcripts to text, Markdown, WebVTT, SRT, JSON, CSV, and Word. All processing is local.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -36,7 +36,8 @@
     "https://dod.teams.microsoft.us/*",
     "https://*.sharepoint.com/*",
     "https://*.sharepoint.us/*",
-    "https://*.sharepoint-mil.us/*"
+    "https://*.sharepoint-mil.us/*",
+    "https://api.anthropic.com/*"
   ],
   "content_scripts": [
     {
@@ -50,7 +51,7 @@
     "managed_schema": "managed-schema.json"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'"
+    "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://api.anthropic.com"
   },
   "commands": {
     "copy-transcript": {

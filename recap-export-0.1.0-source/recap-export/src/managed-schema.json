@@ -50,6 +50,16 @@
       "minimum": 0,
       "maximum": 3650
     },
+    "aiDisabled": {
+      "title": "Disable Ask Claude",
+      "description": "When true, the user cannot send meeting text to the Claude API.",
+      "type": "boolean"
+    },
+    "aiWebSearchDisabled": {
+      "title": "Disable web search in Ask Claude",
+      "description": "When true, Claude cannot search the web for the user.",
+      "type": "boolean"
+    },
     "noticeText": {
       "title": "Notice text",
       "description": "Replaces the notice that the user accepts before the first export.",

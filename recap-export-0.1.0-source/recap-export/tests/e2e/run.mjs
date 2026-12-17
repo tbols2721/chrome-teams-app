@@ -63,6 +63,48 @@ await context.route('https://teams.microsoft.com/**', async (route) => {
   return route.fulfill({ contentType: 'text/html', body: html });
 });
 
+// A mock Claude API: a streamed answer with a line citation, and the model check.
+const claudeRequests = [];
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-headers': '*',
+  'access-control-allow-methods': 'GET, POST, OPTIONS',
+};
+function sse(events) {
+  return events.map(([type, data]) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`).join('');
+}
+function mockAnswer(model) {
+  return sse([
+    ['message_start', { message: { id: 'msg_e2e', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1200, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } }],
+    ['content_block_start', { index: 0, content_block: { type: 'text', text: '' } }],
+    ['content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Partly accurate. The speaker said ' } }],
+    ['content_block_stop', { index: 0 }],
+    ['content_block_start', { index: 1, content_block: { type: 'text', text: '', citations: [] } }],
+    ['content_block_delta', { index: 1, delta: { type: 'text_delta', text: 'the second caption line' } }],
+    ['content_block_delta', { index: 1, delta: { type: 'citations_delta', citation: { type: 'content_block_location', cited_text: 'x', document_index: 0, document_title: null, start_block_index: 1, end_block_index: 2, file_id: null } } }],
+    ['content_block_stop', { index: 1 }],
+    ['content_block_start', { index: 2, content_block: { type: 'text', text: '' } }],
+    ['content_block_delta', { index: 2, delta: { type: 'text_delta', text: '.' } }],
+    ['content_block_stop', { index: 2 }],
+    ['message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 40 } }],
+    ['message_stop', {}],
+  ]);
+}
+await context.route('https://api.anthropic.com/**', async (route) => {
+  const request = route.request();
+  if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+  const url = new URL(request.url());
+  if (url.pathname.startsWith('/v1/models/')) {
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: JSON.stringify({ type: 'model', id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', created_at: '2026-01-01T00:00:00Z' }) });
+  }
+  if (url.pathname === '/v1/messages') {
+    const body = request.postDataJSON();
+    claudeRequests.push({ body, headers: await request.allHeaders() });
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'text/event-stream', body: mockAnswer(body.model) });
+  }
+  return route.fulfill({ status: 404, headers: CORS, body: '{}' });
+});
+
 const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
 const extensionId = new URL(worker.url()).host;
 const step = (name) => console.log(`ok - ${name}`);
@@ -419,6 +461,86 @@ try {
   step(`a meeting right after another one in the same tab is saved and downloaded (${nextDownload.suggestedFilename()}) on its own`);
   await quiet.close();
   step(`captions off: the page warns, "Turn on captions" starts them, and the end saves and downloads ${ended.suggestedFilename()}`);
+
+  // 7c. Projects and Ask Claude with a mock Claude API.
+  const projectOptions = await context.newPage();
+  watch(projectOptions);
+  await projectOptions.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await projectOptions.getByLabel('New project name').fill('Northwind');
+  await projectOptions.getByRole('button', { name: 'Add project' }).click();
+  await projectOptions.getByLabel('Background for Northwind').waitFor();
+  await projectOptions.getByLabel('Background for Northwind').fill('Northwind is a retail client. Casey Moss is their buyer.');
+  await projectOptions.getByLabel('Background for Northwind').blur();
+  const projects = await poll(() => local('library:projects'), (value) => value?.[0]?.context?.includes('retail client'), 'the project is saved');
+  const projectId = projects[0].id;
+  // The first project becomes the project of new meetings.
+  assert.equal((await local('settings')).activeProjectId, projectId);
+  await projectOptions.screenshot({ path: path.join(shots, '11-options-projects.png'), fullPage: true });
+  await projectOptions.close();
+  step('the options page adds a project with a background, and new meetings go to it');
+
+  // The user turned on Ask Claude and saved a key (the key is a test value, set in storage).
+  await patchSettings({ aiEnabled: true, redactEmail: true });
+  await worker.evaluate(() => chrome.storage.local.set({ 'ai:key': 'sk-ant-test-e2e' }));
+  const aiPanel = await context.newPage();
+  watch(aiPanel);
+  await aiPanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await aiPanel.getByText(/^Saved meetings \(2\)$/).click();
+  const fourLines = aiPanel.locator('.library .saved').filter({ hasText: '4 lines' });
+  await fourLines.getByLabel(/^Project of /).selectOption(projectId);
+  const moved = await poll(() => local('library:index'), (value) => value?.find((entry) => entry.lines === 4)?.projectId === projectId, 'the meeting moves to the project');
+  const askedId = moved.find((entry) => entry.lines === 4).id;
+  await aiPanel.getByLabel('Show the meetings of').selectOption(projectId);
+  await poll(() => aiPanel.locator('.library .saved').count(), (count) => count === 1, 'the project filter shows one meeting');
+  await aiPanel.locator('.library .saved').getByRole('button', { name: 'Open' }).click();
+  await aiPanel.getByText('A saved meeting.').waitFor();
+  step('the side panel moves a saved meeting to a project and filters the meetings by project');
+
+  // A click on the time of a line opens the questions; the first question shows the notice.
+  await aiPanel.locator('.conversation .line .time').nth(1).click();
+  await aiPanel.locator('.ask-menu').waitFor();
+  await aiPanel.screenshot({ path: path.join(shots, '12-line-menu.png'), fullPage: true });
+  await aiPanel.getByRole('button', { name: 'Verify this' }).click();
+  await aiPanel.getByText(/Ask Claude sends the text of this meeting/).waitFor();
+  assert.equal(claudeRequests.length, 0, 'nothing goes before the notice');
+  await aiPanel.getByRole('button', { name: 'Send', exact: true }).click();
+  await aiPanel.locator('.chat .answer .cite').waitFor();
+  const answer = await aiPanel.locator('.chat .answer').first().innerText();
+  assert.match(answer, /Partly accurate\. The speaker said the second caption line/);
+  assert.match(await aiPanel.locator('.chat .question').first().innerText(), /^Verify this /);
+  const sent = claudeRequests[0];
+  // SDK 1.x sends the API key as a bearer token.
+  assert.equal(sent.headers.authorization, 'Bearer sk-ant-test-e2e');
+  assert.equal(sent.headers['anthropic-dangerous-direct-browser-access'], 'true');
+  assert.equal(sent.body.model, 'claude-opus-5-5');
+  assert.deepEqual(sent.body.output_config, { effort: 'low' });
+  assert.equal(sent.body.fallbacks, 'default');
+  assert.deepEqual(sent.body.tools.map((tool) => tool.type), ['web_search_20260318']);
+  assert.ok(JSON.stringify(sent.body.system).includes('Casey Moss is their buyer'), 'the project background goes with the question');
+  const documentBlock = sent.body.messages[0].content[0];
+  assert.equal(documentBlock.type, 'document');
+  assert.equal(documentBlock.source.content.length, 4);
+  assert.match(sent.body.messages[0].content[1].text, /^Fact-check this statement/);
+  assert.ok(!JSON.stringify(sent.body).includes('@example.com'), 'the redaction applies before the text goes');
+  // The citation goes to the line.
+  await aiPanel.locator('.chat .answer .cite').first().click();
+  await aiPanel.locator('.conversation .line.flash').waitFor();
+  assert.equal(await aiPanel.locator('.conversation .line').nth(1).evaluate((node) => node.classList.contains('flash')), true);
+  step('a click on a line asks Claude after the notice; the answer streams with a source that goes to the line');
+
+  // A quick question sends the chat so far; the chat stays with the meeting.
+  await aiPanel.getByRole('button', { name: 'Summarize' }).click();
+  await poll(() => aiPanel.locator('.chat .answer').count(), (count) => count === 2, 'the second answer shows');
+  assert.deepEqual(claudeRequests[1].body.messages.map((message) => message.role), ['user', 'assistant', 'user']);
+  const storedChat = await poll(() => local(`chat:${askedId}`), (value) => value?.turns?.length === 4, 'the chat is saved');
+  assert.equal(storedChat.turns[1].answer.citedKeys.length, 1);
+  await aiPanel.screenshot({ path: path.join(shots, '13-ask-claude.png'), fullPage: true });
+  // Delete the meeting: its chat goes with it.
+  await aiPanel.locator('.library .saved').getByRole('button', { name: 'Delete' }).click();
+  await aiPanel.locator('.library .saved').getByRole('button', { name: 'Delete now' }).click();
+  await poll(() => local(`chat:${askedId}`), (value) => value === undefined, 'the chat is deleted with the meeting');
+  await aiPanel.close();
+  step('a quick question sends the chat history; the chat is saved with the meeting and deleted with it');
 
   // 8. Popup page loads.
   const popup = await context.newPage();

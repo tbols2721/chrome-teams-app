@@ -1,0 +1,350 @@
+import { describe, expect, it } from 'vitest';
+import type Anthropic from '@anthropic-ai/sdk';
+import {
+  answerText,
+  buildRequest,
+  FALLBACK_BETA,
+  formatQuote,
+  linePrompt,
+  missedFrom,
+  quickPrompt,
+  readAnswer,
+  stopNote,
+  SYSTEM_PROMPT,
+  transcriptDocument,
+  type LineRef,
+} from '../../src/core/ai';
+import { entriesOf, projectForSave, sanitizeProjects, type LibraryEntry, type Project } from '../../src/core/library';
+import { buildTranscript } from '../../src/core/model';
+import { prepare } from '../../src/core/pipeline';
+import { aiOn, aiWebSearchOn, DEFAULT_POLICY, DEFAULT_SETTINGS, sanitizePolicy, sanitizeSettings } from '../../src/core/settings';
+import { requestTurns, type StoredTurn } from '../../src/sidepanel/chat';
+
+type Message = Anthropic.Beta.Messages.BetaMessage;
+
+function meeting() {
+  return buildTranscript(
+    [
+      { key: 'c1', index: 0, speaker: 'Ana Ruiz', timestamp: null, startMs: 0, text: 'Welcome to the review.' },
+      { key: 'c2', index: 1, speaker: 'Sam Lee', timestamp: null, startMs: 65_000, text: 'Mail me at sam@example.com.' },
+      { key: 'c3', index: 2, speaker: 'Ana Ruiz', timestamp: null, startMs: 125_000, text: 'Revenue grew 40 percent last year.' },
+    ],
+    { meeting: { title: 'Client review', start: '2026-12-16T15:00:00Z', host: 'test' }, method: 'captions', adapter: 'live-captions' },
+  );
+}
+
+const PROJECT: Project = { id: 'p1', name: 'Northwind', context: 'Northwind is a retail client. KPI means key performance indicator.', createdAt: 1 };
+
+function message(content: unknown[], usage: Partial<Message['usage']> = {}, stop: string = 'end_turn'): Message {
+  return {
+    id: 'msg_1',
+    type: 'message',
+    role: 'assistant',
+    model: 'claude-opus-5-5',
+    content,
+    stop_reason: stop,
+    stop_sequence: null,
+    usage: {
+      input_tokens: 1000,
+      output_tokens: 200,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      server_tool_use: null,
+      ...usage,
+    },
+  } as unknown as Message;
+}
+
+describe('the Claude request', () => {
+  it('sends the transcript as a citable document with one block for each line', () => {
+    const transcript = meeting();
+    const params = buildRequest({
+      transcript,
+      project: null,
+      turns: [{ role: 'user', text: 'What was decided?' }],
+      model: 'claude-opus-5-5',
+      effort: 'low',
+      webSearch: false,
+    });
+    const first = params.messages[0]!;
+    expect(first.role).toBe('user');
+    const content = first.content as unknown as Array<Record<string, unknown>>;
+    const document = content[0] as { type: string; citations: unknown; cache_control: unknown; source: { type: string; content: Array<{ text: string }> } };
+    expect(document.type).toBe('document');
+    expect(document.citations).toEqual({ enabled: true });
+    expect(document.cache_control).toEqual({ type: 'ephemeral' });
+    expect(document.source.type).toBe('content');
+    expect(document.source.content.map((block) => block.text)).toEqual([
+      '[0:00] Ana Ruiz: Welcome to the review.',
+      '[1:05] Sam Lee: Mail me at sam@example.com.',
+      '[2:05] Ana Ruiz: Revenue grew 40 percent last year.',
+    ]);
+    expect(content[1]).toEqual({ type: 'text', text: 'What was decided?' });
+    expect(params.system).toEqual([{ type: 'text', text: SYSTEM_PROMPT }]);
+    expect(params.output_config).toEqual({ effort: 'low' });
+    expect(params.tools).toBeUndefined();
+    expect(params.stream).toBe(true);
+  });
+
+  it('sends the redacted text, the aliases, and the notes of prepare()', () => {
+    const settings = sanitizeSettings({ redactEmail: true, aliases: { 'Sam Lee': 'Sam (client)' } });
+    const prepared = prepare(meeting(), settings, DEFAULT_POLICY, undefined, {
+      marks: { c3: 'action' },
+      notes: [{ id: 'n1', atMs: 70_000, text: 'Ask for the slides.' }],
+    });
+    const params = buildRequest({
+      transcript: prepared.transcript,
+      project: null,
+      turns: [{ role: 'user', text: 'Summarize.' }],
+      model: 'claude-opus-5-5',
+      effort: 'low',
+      webSearch: false,
+    });
+    const text = JSON.stringify(params);
+    expect(text).not.toContain('sam@example.com');
+    expect(text).toContain('Sam (client)');
+    expect(text).toContain('Ask for the slides.');
+    expect(text).toContain('Action items marked by the user');
+  });
+
+  it('adds the project, web search, and the fallback for Opus', () => {
+    const params = buildRequest({
+      transcript: meeting(),
+      project: PROJECT,
+      turns: [
+        { role: 'user', text: 'First?' },
+        { role: 'assistant', text: 'An answer.' },
+        { role: 'user', text: 'Second?' },
+      ],
+      model: 'claude-opus-5-5',
+      effort: 'medium',
+      webSearch: true,
+    });
+    expect(params.system).toHaveLength(2);
+    expect(JSON.stringify(params.system)).toContain('Northwind is a retail client.');
+    expect(params.tools).toEqual([{ type: 'web_search_20260318', name: 'web_search', max_uses: 5 }]);
+    expect(params.betas).toEqual([FALLBACK_BETA]);
+    expect(params.fallbacks).toBe('default');
+    expect(params.messages.map((item) => item.role)).toEqual(['user', 'assistant', 'user']);
+    expect(params.messages[2]!.content).toBe('Second?');
+  });
+
+  it('sends no fallback for Haiku, which has none', () => {
+    const params = buildRequest({
+      transcript: meeting(),
+      project: null,
+      turns: [{ role: 'user', text: 'Hi' }],
+      model: 'claude-haiku-5-5',
+      effort: 'low',
+      webSearch: false,
+    });
+    expect(params.fallbacks).toBeUndefined();
+    expect(params.betas).toBeUndefined();
+  });
+
+  it('sends a placeholder block for a meeting with no lines', () => {
+    const empty = buildTranscript([], { meeting: { title: 'Empty', host: 'test' }, method: 'captions', adapter: 'live-captions' });
+    const params = buildRequest({ transcript: empty, project: null, turns: [{ role: 'user', text: 'Hi' }], model: 'claude-opus-5-5', effort: 'low', webSearch: false });
+    expect(JSON.stringify(params.messages[0])).toContain('(No lines yet.)');
+  });
+
+  it('refuses a chat that does not start and end with a question', () => {
+    const input = { transcript: meeting(), project: null, model: 'claude-opus-5-5' as const, effort: 'low' as const, webSearch: false };
+    expect(() => buildRequest({ ...input, turns: [] })).toThrow();
+    expect(() => buildRequest({ ...input, turns: [{ role: 'user', text: 'a' }, { role: 'assistant', text: 'b' }] })).toThrow();
+  });
+});
+
+describe('the answer', () => {
+  it('turns a cited block range into the keys of the lines', () => {
+    const transcript = meeting();
+    const document = transcriptDocument(transcript);
+    const answer = readAnswer(
+      message([
+        { type: 'text', text: 'Ana said that ', citations: null },
+        {
+          type: 'text',
+          text: 'revenue grew 40 percent',
+          citations: [
+            { type: 'content_block_location', cited_text: 'x', document_index: 0, document_title: null, start_block_index: 1, end_block_index: 3, file_id: null },
+          ],
+        },
+        { type: 'text', text: '.', citations: null },
+      ]),
+      document,
+      'claude-opus-5-5',
+      transcript,
+    );
+    expect(answer.parts).toHaveLength(3);
+    expect(answer.parts[1]!.sources.map((source) => (source.kind === 'line' ? source.key : null))).toEqual(['c2', 'c3']);
+    expect(answer.parts[1]!.sources[0]).toMatchObject({ kind: 'line', label: '1:05 Sam Lee' });
+    expect(answer.citedKeys).toEqual(['c2', 'c3']);
+    expect(answerText(answer)).toBe('Ana said that revenue grew 40 percent.');
+  });
+
+  it('joins plain text blocks and keeps web sources with safe links only', () => {
+    const transcript = meeting();
+    const answer = readAnswer(
+      message(
+        [
+          { type: 'server_tool_use', id: 's1', name: 'web_search', input: { query: 'x' } },
+          { type: 'text', text: 'The claim ', citations: null },
+          { type: 'text', text: 'is close. ', citations: null },
+          {
+            type: 'text',
+            text: 'Reports say 38 percent.',
+            citations: [
+              { type: 'web_search_result_location', cited_text: '38%', encrypted_index: 'e', title: 'Annual report', url: 'https://example.com/report' },
+              { type: 'web_search_result_location', cited_text: 'bad', encrypted_index: 'e', title: 'Bad', url: 'javascript:alert(1)' },
+            ],
+          },
+        ],
+        { server_tool_use: { web_search_requests: 2, web_fetch_requests: 0 } as never },
+      ),
+      transcriptDocument(transcript),
+      'claude-opus-5-5',
+      transcript,
+    );
+    expect(answer.parts[0]!.text).toBe('The claim is close. ');
+    expect(answer.parts[1]!.sources).toEqual([{ kind: 'web', url: 'https://example.com/report', title: 'Annual report', quote: '38%' }]);
+    expect(answer.webSearches).toBe(2);
+  });
+
+  it('estimates the cost from the usage', () => {
+    const transcript = meeting();
+    const usage = { input_tokens: 1_000_000, output_tokens: 100_000, cache_read_input_tokens: 1_000_000 };
+    const opus = readAnswer(message([], usage), transcriptDocument(transcript), 'claude-opus-5-5', transcript);
+    expect(opus.cost).toBeCloseTo(4 + 2 + 0.2);
+    expect(opus.inputTokens).toBe(2_000_000);
+    expect(opus.cachedTokens).toBe(1_000_000);
+    // Haiku costs more for a prompt over 100K tokens.
+    const haiku = readAnswer(message([], { input_tokens: 200_000, output_tokens: 0 }), transcriptDocument(transcript), 'claude-haiku-5-5', transcript);
+    expect(haiku.cost).toBeCloseTo(0.1);
+  });
+
+  it('explains a refusal and a cut answer', () => {
+    expect(stopNote('refusal')).toContain('declined');
+    expect(stopNote('max_tokens')).toContain('limit');
+    expect(stopNote('end_turn')).toBeNull();
+  });
+});
+
+describe('questions', () => {
+  const line: LineRef = { key: 'c3', quote: 'Revenue grew 40 percent last year.', speaker: 'Ana Ruiz', time: '3:02:05 PM' };
+
+  it('builds the line questions with the quote, the speaker, and the time', () => {
+    expect(linePrompt('explain', line)).toContain('"Revenue grew 40 percent last year." (Ana Ruiz, 3:02:05 PM)');
+    expect(linePrompt('verify', line)).toMatch(/Accurate, Inaccurate, Partly accurate, or Unclear/);
+    expect(linePrompt('cite', line)).toMatch(/sources/);
+    expect(linePrompt('research', line)).toMatch(/Research/);
+    expect(linePrompt('ask', line)).toMatch(/: $/);
+  });
+
+  it('formats a quote for a document with no network', () => {
+    expect(formatQuote(line, meeting())).toBe('"Revenue grew 40 percent last year." - Ana Ruiz, 3:02:05 PM (Client review, 2026-12-16)');
+  });
+
+  it('asks about the last ten minutes for "What did I miss?"', () => {
+    const transcript = meeting();
+    const start = Date.parse('2026-12-16T15:00:00Z');
+    // Fifteen minutes in: the last ten minutes start at 5:00, capped to the last line plus a minute.
+    expect(missedFrom(transcript, start + 15 * 60_000)).toBe(0);
+    const long = buildTranscript(
+      Array.from({ length: 30 }, (_, index) => ({ key: `c${index}`, index, speaker: 'A', timestamp: null, startMs: index * 60_000, text: `Line ${index}` })),
+      { meeting: { title: 'Long', start: '2026-12-16T15:00:00Z', host: 'test' }, method: 'captions', adapter: 'live-captions' },
+    );
+    expect(missedFrom(long, start + 29 * 60_000 + 30_000)).toBe(19 * 60_000 + 30_000);
+    expect(quickPrompt('missed', long, start + 29 * 60_000 + 30_000)).toContain('from 19:30');
+    expect(quickPrompt('summary', long)).toMatch(/Summarize/);
+  });
+});
+
+describe('chat history', () => {
+  const answer = (text: string): StoredTurn => ({
+    role: 'assistant',
+    at: 0,
+    answer: { parts: [{ text, sources: [] }], citedKeys: [], stopReason: 'end_turn', webSearches: 0, cost: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, model: 'm' },
+  });
+  const question = (text: string): StoredTurn => ({ role: 'user', text, label: text, at: 0 });
+
+  it('sends the whole chat when it is short', () => {
+    expect(requestTurns([question('a'), answer('b')], 'c').map((turn) => turn.text)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('keeps the first exchange and the newest turns of a long chat, in turn order', () => {
+    const stored: StoredTurn[] = [];
+    for (let index = 0; index < 20; index += 1) stored.push(question(`q${index}`), answer(`a${index}`));
+    const turns = requestTurns(stored, 'new');
+    expect(turns[0]!.text).toBe('q0');
+    expect(turns[1]!.text).toBe('a0');
+    expect(turns[turns.length - 1]!.text).toBe('new');
+    for (let index = 0; index < turns.length; index += 1) expect(turns[index]!.role).toBe(index % 2 === 0 ? 'user' : 'assistant');
+    expect(turns.length).toBeLessThanOrEqual(14);
+  });
+});
+
+describe('projects', () => {
+  const entry = (id: string, projectId?: string | null): LibraryEntry => ({
+    id,
+    title: id,
+    start: null,
+    savedAt: 0,
+    lines: 1,
+    speakers: 1,
+    durationSec: null,
+    method: 'captions',
+    ended: true,
+    ...(projectId !== undefined ? { projectId } : {}),
+  });
+
+  it('checks the stored projects', () => {
+    expect(sanitizeProjects('x')).toEqual([]);
+    const projects = sanitizeProjects([
+      { id: 'b', name: ' Zeta ', context: 'c' },
+      { id: 'a', name: 'Alpha' },
+      { id: 'a', name: 'Duplicate' },
+      { id: 'c', name: '' },
+      null,
+    ]);
+    expect(projects.map((project) => project.name)).toEqual(['Alpha', 'Zeta']);
+    expect(projects[0]!.context).toBe('');
+  });
+
+  it('puts a new meeting in the active project, and keeps the project of a saved one', () => {
+    const projects = [PROJECT];
+    expect(projectForSave(undefined, 'p1', projects)).toBe('p1');
+    expect(projectForSave(undefined, 'deleted', projects)).toBeNull();
+    expect(projectForSave(undefined, '', projects)).toBeNull();
+    // The user moved the meeting: a later autosave keeps it there.
+    expect(projectForSave(entry('m', null), 'p1', projects)).toBeNull();
+    expect(projectForSave(entry('m', 'p2'), 'p1', projects)).toBe('p2');
+  });
+
+  it('filters the meetings of a project', () => {
+    const entries = [entry('a', 'p1'), entry('b', null), entry('c'), entry('d', 'p2')];
+    expect(entriesOf(entries, 'all').map((item) => item.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(entriesOf(entries, 'none').map((item) => item.id)).toEqual(['b', 'c']);
+    expect(entriesOf(entries, 'p1').map((item) => item.id)).toEqual(['a']);
+  });
+});
+
+describe('Ask Claude settings', () => {
+  it('is off until the user turns it on, and the policy wins', () => {
+    expect(DEFAULT_SETTINGS.aiEnabled).toBe(false);
+    expect(aiOn(DEFAULT_SETTINGS, DEFAULT_POLICY)).toBe(false);
+    const on = sanitizeSettings({ aiEnabled: true });
+    expect(aiOn(on, DEFAULT_POLICY)).toBe(true);
+    expect(aiWebSearchOn(on, DEFAULT_POLICY)).toBe(true);
+    expect(aiOn(on, sanitizePolicy({ aiDisabled: true }))).toBe(false);
+    expect(aiOn(on, sanitizePolicy({ exportDisabled: true }))).toBe(false);
+    expect(aiWebSearchOn(on, sanitizePolicy({ aiWebSearchDisabled: true }))).toBe(false);
+  });
+
+  it('keeps only known models and efforts', () => {
+    const settings = sanitizeSettings({ aiModel: 'gpt-x', aiEffort: 'max', activeProjectId: 42 });
+    expect(settings.aiModel).toBe('claude-opus-5-5');
+    expect(settings.aiEffort).toBe('low');
+    expect(settings.activeProjectId).toBe('');
+    expect(sanitizeSettings({ aiModel: 'claude-haiku-5-5' }).aiModel).toBe('claude-haiku-5-5');
+  });
+});

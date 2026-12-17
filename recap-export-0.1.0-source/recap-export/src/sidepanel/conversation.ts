@@ -3,11 +3,14 @@
 // follows the newest line, unless the user scrolls up to read. A search box
 // and a speaker menu filter the lines; the matches are marked. The user can
 // bookmark a line, mark it as an action item, and add notes with the time.
+// With Ask Claude on, a click on the time or the text of a line (or on a
+// selected part of it) opens a menu of questions about that line.
 
 import { keywordMatcher, segmentKey, type Annotations, type MarkKind } from '../core/library';
 import { speakerName, type Transcript } from '../core/model';
 import { formatShort } from '../core/time';
 import { clear, el } from '../shared/dom';
+import { LINE_ACTIONS, type LineAction, type LineRef } from '../core/ai';
 
 export type TimeMode = 'clock' | 'offset';
 
@@ -45,6 +48,10 @@ export interface ConversationHandlers {
   onMark(key: string, kind: MarkKind | null): void;
   onAddNote(text: string): void;
   onDeleteNote(id: string): void;
+  /** A question about a line. "ask" has the question of the user. */
+  onAsk?(action: LineAction, line: LineRef, question?: string): void;
+  /** Copy a quotation of the line. */
+  onQuote?(line: LineRef): void;
 }
 
 const FOLLOW_SLACK_PX = 48;
@@ -181,6 +188,11 @@ export class ConversationView {
   private filter: ConversationFilter = { query: '', speaker: '', marked: false };
   private mode: TimeMode = 'clock';
   private speakerNames = '';
+  private askEnabled = false;
+  private askHint = '';
+  /** The menu of questions, under the line it is for. */
+  private readonly menu: HTMLElement;
+  private menuLine: LineRef | null = null;
 
   constructor(private readonly handlers: ConversationHandlers = NO_HANDLERS) {
     this.search = el('input', {
@@ -252,7 +264,115 @@ export class ConversationView {
       this.jump,
       el('div', { class: 'row note-row' }, [this.noteInput, noteButton]),
     ]);
+    this.menu = el('div', { class: 'ask-menu', hidden: true, attrs: { role: 'group', 'aria-label': 'Ask Claude about this line' } });
+    this.list.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !this.menu.hidden) this.closeMenu();
+    });
     this.renderSpeakerMenu();
+  }
+
+  /**
+   * Turns the line menu on or off. Off, a click on a line does nothing.
+   * The hint tells why a question cannot go now, for example no key.
+   */
+  setAsk(enabled: boolean, hint = ''): void {
+    this.askEnabled = enabled;
+    this.askHint = hint;
+    this.list.classList.toggle('askable', enabled);
+    if (!enabled) this.closeMenu();
+  }
+
+  /** Shows a line, for example a line that an answer cites. Clears a filter that hides it. */
+  reveal(key: string): boolean {
+    let target = this.rows.find((row) => row.row.key === key);
+    if (!target && this.transcript) {
+      this.search.value = '';
+      this.speakerSelect.value = '';
+      this.markedCheck.checked = false;
+      this.filter = { query: '', speaker: '', marked: false };
+      this.render(false);
+      target = this.rows.find((row) => row.row.key === key);
+    }
+    if (!target) return false;
+    target.root.scrollIntoView({ block: 'center' });
+    target.root.classList.remove('flash');
+    // Restart the animation.
+    void target.root.offsetWidth;
+    target.root.classList.add('flash');
+    this.jump.hidden = this.atEnd() || this.jump.hidden;
+    return true;
+  }
+
+  private lineRef(elements: RowElements): LineRef {
+    const row = elements.row;
+    // A selected part of the line is the quote; else the whole line.
+    const selection = window.getSelection();
+    let quote = row.text;
+    if (selection && !selection.isCollapsed && elements.text.contains(selection.anchorNode) && elements.text.contains(selection.focusNode)) {
+      const picked = selection.toString().trim();
+      if (picked) quote = picked;
+    }
+    return { key: row.key, quote, speaker: row.speaker, time: row.time };
+  }
+
+  private openMenu(elements: RowElements): void {
+    if (!this.askEnabled || elements.row.kind === 'note') return;
+    const line = this.lineRef(elements);
+    if (!this.menu.hidden && this.menuLine?.key === line.key && this.menuLine.quote === line.quote) {
+      this.closeMenu();
+      return;
+    }
+    this.menuLine = line;
+    clear(this.menu);
+    const shown = line.quote.length > 160 ? `${line.quote.slice(0, 157)}...` : line.quote;
+    const question = el('input', {
+      type: 'text',
+      placeholder: 'Ask about this line',
+      attrs: { 'aria-label': 'Question about this line', maxlength: '2000' },
+    });
+    const ask = (action: LineAction, text?: string): void => {
+      const current = this.menuLine;
+      if (!current) return;
+      this.closeMenu();
+      this.handlers.onAsk?.(action, current, text);
+    };
+    const askOwn = (): void => {
+      const text = question.value.trim();
+      if (text) ask('ask', text);
+    };
+    question.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        askOwn();
+      }
+      if (event.key === 'Escape') this.closeMenu();
+    });
+    this.menu.append(
+      el('div', { class: 'quiet small ask-quote', text: `${line.time} ${line.speaker}: \u201c${shown}\u201d` }),
+      el(
+        'div',
+        { class: 'row' },
+        LINE_ACTIONS.filter((item) => item.id !== 'ask').map((item) =>
+          el('button', { text: item.label, on: { click: () => ask(item.id) } }),
+        ),
+      ),
+      el('div', { class: 'row note-row' }, [question, el('button', { text: 'Ask', on: { click: askOwn } })]),
+      el('div', { class: 'row' }, [
+        el('button', { text: 'Copy quote', on: { click: () => this.menuLine && this.handlers.onQuote?.(this.menuLine) } }),
+        el('button', { text: 'Close', on: { click: () => this.closeMenu() } }),
+      ]),
+    );
+    if (this.askHint) this.menu.append(el('p', { class: 'quiet small', text: this.askHint }));
+    this.menu.hidden = false;
+    elements.root.after(this.menu);
+    this.menu.scrollIntoView({ block: 'nearest' });
+    question.focus({ preventScroll: true });
+  }
+
+  private closeMenu(): void {
+    this.menu.hidden = true;
+    this.menuLine = null;
+    this.menu.remove();
   }
 
   /** The hint in the note box: a live meeting gives a note the current time. */
@@ -309,6 +429,12 @@ export class ConversationView {
       this.refresh(existing, row, query);
     }
     for (const extra of this.rows.splice(next.length)) extra.root.remove();
+    // The menu stays under its line, or closes when the line is gone.
+    if (this.menuLine) {
+      const owner = this.rows.find((row) => row.row.key === this.menuLine?.key);
+      if (owner) owner.root.after(this.menu);
+      else this.closeMenu();
+    }
 
     const lines = all.filter((row) => row.kind !== 'note').length;
     const filtered = this.filter.query.trim() !== '' || this.filter.speaker !== '' || this.filter.marked === true;
@@ -384,6 +510,20 @@ export class ConversationView {
       this.setMarkButtons(elements);
     }
     elements.root = el('div', { class: lineClass(row) }, [el('div', { class: 'meta' }, [time, speaker, tools]), text]);
+    if (row.kind !== 'note') {
+      // The time works as a button; the text opens the menu on a click, and keeps text selection.
+      time.setAttribute('role', 'button');
+      time.setAttribute('tabindex', '0');
+      time.setAttribute('aria-label', `Ask Claude about the line at ${row.time}`);
+      time.addEventListener('click', () => this.openMenu(elements));
+      time.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          this.openMenu(elements);
+        }
+      });
+      text.addEventListener('click', () => this.openMenu(elements));
+    }
     return elements;
   }
 

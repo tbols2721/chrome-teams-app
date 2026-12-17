@@ -145,3 +145,27 @@ label.check.small { font-size: 12px; color: var(--quiet); }
 .library .saved .row { flex: none; flex-wrap: nowrap; }
 button.danger { color: var(--bad); border-color: var(--bad); }
 @media (hover: none) { .conversation .tool { opacity: 1; } }
+
+/* Ask Claude: the line menu, the chat, and the sources. */
+.conversation.askable .line:not(.note) .time,
+.conversation.askable .line:not(.note) .text { cursor: pointer; }
+.conversation.askable .line:not(.note) .time:hover,
+.conversation.askable .line:not(.note) .time:focus-visible { color: var(--accent); text-decoration: underline; }
+.conversation.askable .line:not(.note) .text:hover { background: var(--paper); }
+.ask-menu { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; padding: 8px; background: var(--paper); border: 1px solid var(--accent); border-radius: 6px; }
+.ask-menu .ask-quote { overflow-wrap: anywhere; }
+.conversation .line.flash { animation: flash 1.6s ease-out; }
+@keyframes flash { from { background: var(--warn-paper); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .conversation .line.flash { animation: none; outline: 2px solid var(--accent); } }
+.note-row > input, .note-row > textarea { flex: 1; min-width: 0; }
+.ai textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
+.quick button { font-size: 12px; }
+.chat { max-height: 420px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.chat .question { align-self: flex-end; max-width: 90%; padding: 6px 10px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); overflow-wrap: anywhere; }
+.chat .answer { padding: 8px 10px; border-radius: 8px; background: var(--soft); border: 1px solid var(--line); }
+.chat .answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat .answer.streaming .answer-text:empty::after { content: "..."; color: var(--quiet); }
+.chat .answer-meta { justify-content: space-between; margin-top: 4px; }
+.cite { display: inline-block; margin: 0 2px; padding: 0 5px; font-size: 11px; line-height: 16px; border-radius: 8px; border: 1px solid var(--accent); color: var(--accent); background: transparent; cursor: pointer; text-decoration: none; vertical-align: baseline; }
+.cite:hover, .cite:focus-visible { background: var(--accent); color: var(--accent-ink); }
+.project textarea { width: 100%; box-sizing: border-box; min-height: 60px; }

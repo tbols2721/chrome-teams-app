@@ -1,4 +1,5 @@
-// The side panel: preview, filters, speaker aliases, export, file import, diagnostics.
+// The side panel: the conversation, Ask Claude, saved meetings and projects,
+// preview, filters, speaker aliases, export, file import, diagnostics.
 
 import { EXPORTERS, getExporter, type FormatId } from '../core/exporters';
 import { renderText } from '../core/exporters/text';
@@ -10,6 +11,8 @@ import {
   DEFAULT_NOTICE,
   DEFAULT_POLICY,
   DEFAULT_SETTINGS,
+  aiOn,
+  aiWebSearchOn,
   libraryOn,
   resolveFormat,
   type Policy,
@@ -21,8 +24,14 @@ import { copyText, downloadRendered } from '../shared/actions';
 import { clear, el } from '../shared/dom';
 import { send, type CaptureProgress, type CaptureResponse, type TabStatus } from '../shared/messages';
 import { ConversationView } from './conversation';
+import { ChatView, type AskContext, type Availability } from './chat';
+import { formatQuote, LINE_ACTIONS, linePrompt, type LineAction, type LineRef } from '../core/ai';
+import { loadKey } from '../shared/claude';
 import {
   annotationsKey,
+  entriesOf,
+  PROJECTS_KEY,
+  type Project,
   LIBRARY_INDEX_KEY,
   MAX_NOTES,
   sanitizeAnnotations,
@@ -31,7 +40,7 @@ import {
   type LibraryEntry,
   type MarkKind,
 } from '../core/library';
-import { loadAnnotations, loadIndex, loadItem, saveAnnotations } from '../shared/library';
+import { loadAnnotations, loadIndex, loadItem, loadProjects, saveAnnotations } from '../shared/library';
 import { loadPolicy, loadSettings, onStoreChanged, saveSettings } from '../shared/store';
 
 const PREVIEW_LIMIT = 150_000;
@@ -54,6 +63,11 @@ let annotationsId: string | null = null;
 let annotationsReady = false;
 /** A meeting from the library. While it shows, the tab does not replace it. */
 let viewingSaved: LibraryEntry | null = null;
+let projects: Project[] = [];
+let libraryIndex: LibraryEntry[] = [];
+/** The project filter of Saved meetings: "all", "none", or a project id. */
+let libraryFilter = 'all';
+let aiReady = false;
 
 // --- Elements ---------------------------------------------------------------
 
@@ -96,12 +110,33 @@ const conversation = new ConversationView({
       notes: [...current.notes, { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, atMs: noteTime(), text }].slice(-MAX_NOTES),
     })),
   onDeleteNote: (id) => void changeAnnotations((current) => ({ ...current, notes: current.notes.filter((note) => note.id !== id) })),
+  onAsk: (action, line, question) => void askAboutLine(action, line, question),
+  onQuote: (line) => void quoteLine(line),
 });
+const aiNotice = el('div', { class: 'warn', hidden: true });
+const chat = new ChatView({
+  context: () => askContext(),
+  confirmSend: () => confirmAiNotice(),
+  revealLine: (key) => {
+    conversationSection.open = true;
+    if (!conversation.reveal(key)) setStatus('That line is not in this transcript any more.', 'error');
+  },
+  copy: (text) => copyText(text),
+});
+const aiSection = el('details', { class: 'ai', attrs: { open: '' } }, [el('summary', {}, [el('strong', { text: 'Ask Claude' })]), aiNotice, chat.element]);
+const projectFilter = el('select', { attrs: { 'aria-label': 'Show the meetings of' } });
+const activeProjectSelect = el('select', { attrs: { 'aria-label': 'New meetings go to' } });
 const savedBanner = el('div', { class: 'box saved-banner', hidden: true });
 const saveLibraryButton = el('button', { text: 'Save to library', hidden: true, title: 'Keep this transcript in Saved meetings on this computer' });
 const libraryList = el('div', { class: 'stack library' });
 const libraryNote = el('p', { class: 'quiet small' });
-const librarySection = el('details', {}, [el('summary', { text: 'Saved meetings' }), libraryNote, libraryList]);
+const librarySection = el('details', {}, [
+  el('summary', { text: 'Saved meetings' }),
+  libraryNote,
+  el('label', { class: 'stack small' }, ['New meetings go to', activeProjectSelect]),
+  el('label', { class: 'stack small' }, ['Show', projectFilter]),
+  libraryList,
+]);
 const liveMark = el('span', { class: 'live', text: '● Live', hidden: true, title: 'New caption lines arrive as people speak' });
 const conversationSection = el('details', { attrs: { open: '' } }, [
   el('summary', {}, [el('strong', { text: 'Conversation ' }), liveMark]),
@@ -379,36 +414,82 @@ function confirmButton(label: string, confirmLabel: string, action: () => void):
   return button;
 }
 
+function projectName(id: string | null | undefined): string | null {
+  return id ? (projects.find((project) => project.id === id)?.name ?? null) : null;
+}
+
+function fillProjectSelect(select: HTMLSelectElement, options: Array<{ value: string; text: string }>, value: string): void {
+  clear(select);
+  for (const option of options) select.append(el('option', { value: option.value, text: option.text }));
+  select.value = options.some((option) => option.value === value) ? value : (options[0]?.value ?? '');
+}
+
 async function renderLibrary(): Promise<void> {
-  const entries = await loadIndex();
+  const [entries, loadedProjects] = await Promise.all([loadIndex(), loadProjects()]);
+  libraryIndex = entries;
+  projects = loadedProjects;
   clear(libraryList);
   const on = libraryOn(settings, policy);
   libraryNote.textContent = on
-    ? 'Caption recordings are saved on this computer as the meeting goes. They are never sent anywhere.' +
+    ? 'Caption recordings are saved on this computer as the meeting goes. Saving never sends them anywhere.' +
       (settings.libraryDays > 0 || policy.libraryMaxDays > 0 ? ' Old meetings are deleted after the time set in Options.' : '')
     : 'Saving meetings is off. Turn it on in Options.';
+
+  // Projects: each Chrome profile has its own list, so each client can have its own profile.
+  const projectOptions = projects.map((project) => ({ value: project.id, text: project.name }));
+  fillProjectSelect(activeProjectSelect, [{ value: '', text: 'No project' }, ...projectOptions], settings.activeProjectId);
+  if (libraryFilter !== 'all' && libraryFilter !== 'none' && !projects.some((project) => project.id === libraryFilter)) libraryFilter = 'all';
+  fillProjectSelect(
+    projectFilter,
+    [{ value: 'all', text: `All meetings (${entries.length})` }, { value: 'none', text: 'No project' }, ...projectOptions.map((option) => ({ ...option, text: `Project: ${option.text}` }))],
+    libraryFilter,
+  );
+  activeProjectSelect.parentElement!.hidden = projects.length === 0;
+  projectFilter.parentElement!.hidden = projects.length === 0;
+
   const summary = librarySection.querySelector('summary');
   if (summary) summary.textContent = entries.length > 0 ? `Saved meetings (${entries.length})` : 'Saved meetings';
-  if (entries.length === 0) {
-    libraryList.append(el('p', { class: 'quiet small', text: 'No saved meetings.' }));
-    return;
+  const shown = entriesOf(entries, libraryFilter);
+  if (shown.length === 0) {
+    libraryList.append(el('p', { class: 'quiet small', text: entries.length === 0 ? 'No saved meetings.' : 'No saved meetings in this project.' }));
+    if (entries.length === 0) return;
   }
-  for (const entry of entries) {
+  for (const entry of shown) {
+    const name = projectName(entry.projectId);
+    const move = el('select', { attrs: { 'aria-label': `Project of ${entry.title}` } });
+    fillProjectSelect(move, [{ value: '', text: 'No project' }, ...projectOptions], entry.projectId ?? '');
+    move.addEventListener('change', () => void moveToProject([entry.id], move.value || null));
     libraryList.append(
       el('div', { class: 'saved' + (viewingSaved?.id === entry.id ? ' current' : '') }, [
-        el('div', { class: 'saved-text' }, [el('strong', { text: entry.title }), el('div', { class: 'quiet small', text: entryLabel(entry) })]),
+        el('div', { class: 'saved-text' }, [
+          el('strong', { text: entry.title }),
+          el('div', { class: 'quiet small', text: entryLabel(entry) + (name && libraryFilter === 'all' ? ` \u00b7 ${name}` : '') }),
+        ]),
         el('div', { class: 'row' }, [
           el('button', { text: 'Open', on: { click: () => void openSaved(entry) } }),
+          ...(projects.length > 0 ? [move] : []),
           confirmButton('Delete', 'Delete now', () => void deleteSaved([entry.id])),
         ]),
       ]),
     );
   }
-  libraryList.append(
-    el('div', { class: 'row' }, [
-      confirmButton('Delete all saved meetings', 'Select again to delete all', () => void deleteSaved(entries.map((entry) => entry.id))),
-    ]),
-  );
+  if (shown.length > 0) {
+    const all = libraryFilter === 'all';
+    libraryList.append(
+      el('div', { class: 'row' }, [
+        confirmButton(all ? 'Delete all saved meetings' : 'Delete the meetings shown', 'Select again to delete them', () =>
+          void deleteSaved(shown.map((entry) => entry.id)),
+        ),
+      ]),
+    );
+  }
+  void refreshAi();
+}
+
+async function moveToProject(ids: string[], projectId: string | null): Promise<void> {
+  await send({ type: 'library-move', ids, projectId });
+  const name = projectName(projectId);
+  setStatus(name ? `Moved to the project ${name}.` : 'Moved out of its project.', 'good');
 }
 
 async function openSaved(entry: LibraryEntry): Promise<void> {
@@ -455,6 +536,104 @@ async function saveCurrentToLibrary(): Promise<void> {
   setStatus(response?.ok ? 'Saved to Saved meetings.' : 'The transcript was not saved. Check Options.', response?.ok ? 'good' : 'error');
 }
 
+// --- Ask Claude ---------------------------------------------------------------
+
+/** The project of the meeting that shows: its saved project, or the active project for a new recording. */
+function currentProject(): Project | null {
+  if (!model) return null;
+  const id = transcriptId(model);
+  const entry = libraryIndex.find((item) => item.id === id);
+  const projectId = entry ? entry.projectId : viewingSaved ? null : settings.activeProjectId;
+  return projects.find((project) => project.id === projectId) ?? null;
+}
+
+function askContext(): AskContext | null {
+  if (!model || !aiReady) return null;
+  const id = transcriptId(model);
+  const ready = annotationsReady && annotationsId === id;
+  const prepared = prepare(model, settings, policy, NO_FILTER, ready ? annotations : undefined);
+  return {
+    id,
+    transcript: prepared.transcript,
+    project: currentProject(),
+    model: settings.aiModel,
+    effort: settings.aiEffort,
+    webSearch: aiWebSearchOn(settings, policy),
+    keep: libraryOn(settings, policy),
+  };
+}
+
+const openOptions = { label: 'Open Options', run: () => void chrome.runtime.openOptionsPage() };
+
+async function aiAvailability(): Promise<Availability> {
+  if (policy.aiDisabled || policy.exportDisabled) return { ready: false, message: 'Your organization turned off Ask Claude.' };
+  if (!settings.aiEnabled) {
+    return {
+      ready: false,
+      message: 'Ask Claude is off. With it on, you can ask Claude about the meeting with your own Claude API key. Turn it on in Options.',
+      action: openOptions,
+    };
+  }
+  if (!(await loadKey())) return { ready: false, message: 'Add your Claude API key in Options > Ask Claude.', action: openOptions };
+  if (!model) return { ready: false, message: 'Open a meeting, a saved meeting, or a transcript to ask about it.' };
+  return { ready: true };
+}
+
+let aiCheck = 0;
+async function refreshAi(): Promise<void> {
+  const token = ++aiCheck;
+  const availability = await aiAvailability();
+  if (token !== aiCheck) return;
+  aiReady = availability.ready;
+  chat.setAvailability(availability);
+  aiSection.hidden = policy.aiDisabled;
+  conversation.setAsk(aiOn(settings, policy), availability.ready ? '' : availability.message);
+}
+
+/** Shows the Ask Claude notice one time. Resolves true when the user accepts it. */
+function confirmAiNotice(): Promise<boolean> {
+  if (settings.aiNoticeAccepted) return Promise.resolve(true);
+  aiSection.open = true;
+  return new Promise((resolve) => {
+    clear(aiNotice);
+    const done = (accepted: boolean): void => {
+      aiNotice.hidden = true;
+      if (accepted) void saveSettings({ aiNoticeAccepted: true }).then((next) => (settings = next));
+      resolve(accepted);
+    };
+    aiNotice.append(
+      el('p', {
+        text:
+          'Ask Claude sends the text of this meeting, your bookmarks and notes, and your question to the Claude API of Anthropic, with your API key. ' +
+          'The privacy settings below apply first: hidden names and removed email addresses and phone numbers are not sent. ' +
+          'Web searches for "research", "verify", and "cite" go through Anthropic. Make sure that the people in the meeting and your organization permit this.',
+      }),
+      el('div', { class: 'row' }, [
+        el('button', { class: 'primary', text: 'Send', on: { click: () => done(true) } }),
+        el('button', { text: 'Cancel', on: { click: () => done(false) } }),
+      ]),
+    );
+    aiNotice.hidden = false;
+    aiNotice.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+async function askAboutLine(action: LineAction, line: LineRef, question?: string): Promise<void> {
+  const short = line.quote.length > 80 ? `${line.quote.slice(0, 77)}...` : line.quote;
+  const label = LINE_ACTIONS.find((item) => item.id === action)?.label ?? 'Ask';
+  const prompt = action === 'ask' ? `${linePrompt('ask', line)}${question ?? ''}` : linePrompt(action, line);
+  const shown = action === 'ask' ? `${question ?? ''} (about ${line.time}: \u201c${short}\u201d)` : `${label} ${line.time}: \u201c${short}\u201d`;
+  aiSection.open = true;
+  aiSection.scrollIntoView({ block: 'start' });
+  await chat.ask(prompt, shown);
+}
+
+async function quoteLine(line: LineRef): Promise<void> {
+  if (!model) return;
+  const ok = await copyText(formatQuote(line, model));
+  setStatus(ok ? 'Copied the quote.' : 'The browser refused the copy.', ok ? 'good' : 'error');
+}
+
 function schedulePreview(): void {
   clearTimeout(previewTimer);
   previewTimer = setTimeout(renderPreview, 120);
@@ -484,6 +663,8 @@ function setModel(next: Transcript | null): void {
   renderAll();
   void syncAnnotations();
   void renderLibrary();
+  void chat.setMeeting(next ? transcriptId(next) : null);
+  void refreshAi();
 }
 
 function speakerKey(transcript: Transcript | null): string {
@@ -672,6 +853,16 @@ for (const input of [fromInput, toInput, searchInput]) {
   });
 }
 saveLibraryButton.addEventListener('click', () => void saveCurrentToLibrary());
+activeProjectSelect.addEventListener('change', () => {
+  void persist({ activeProjectId: activeProjectSelect.value }).then(() => {
+    const name = projectName(activeProjectSelect.value);
+    setStatus(name ? `New meetings go to the project ${name}.` : 'New meetings go to no project.', 'good');
+  });
+});
+projectFilter.addEventListener('change', () => {
+  libraryFilter = projectFilter.value;
+  void renderLibrary();
+});
 copyButton.addEventListener('click', () => void runExport('copy'));
 downloadButton.addEventListener('click', () => void runExport('download'));
 
@@ -693,11 +884,14 @@ onStoreChanged(() => {
     renderSavedBanner();
     schedulePreview();
     void renderLibrary();
+    void refreshAi();
   });
 });
 chrome.storage.onChanged.addListener((changes, area) => {
+  // The API key: Options can add or remove it while the panel is open.
+  if ('ai:key' in changes) void refreshAi();
   if (area !== 'local') return;
-  if (LIBRARY_INDEX_KEY in changes) void renderLibrary();
+  if (LIBRARY_INDEX_KEY in changes || PROJECTS_KEY in changes) void renderLibrary();
   // Bookmarks from a side panel in another window.
   // The new value of the change, not a new read: a read could return an older state.
   const key = annotationsId === null ? null : annotationsKey(annotationsId);
@@ -720,6 +914,7 @@ app?.append(
   savedBanner,
   warnings,
   conversationSection,
+  aiSection,
   librarySection,
   el('h2', { text: 'Format' }),
   el('div', { class: 'stack' }, [
@@ -756,6 +951,7 @@ void (async () => {
   renderControls();
   await refreshFromTab();
   await renderLibrary();
+  await refreshAi();
 })();
 
 // The live mark goes away when no new lines arrive.

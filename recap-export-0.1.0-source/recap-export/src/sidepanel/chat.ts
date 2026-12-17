@@ -1,0 +1,380 @@
+// Ask Claude in the side panel: a chat about the meeting that shows, with
+// quick questions, streamed answers, and sources. A line source jumps to the
+// line in the conversation; a web source opens the page in a new tab. Each
+// meeting has its own chat, kept in chrome.storage.local next to its notes.
+
+import {
+  answerText,
+  buildRequest,
+  formatCost,
+  QUICK_ACTIONS,
+  quickPrompt,
+  readAnswer,
+  stopNote,
+  transcriptDocument,
+  type Answer,
+  type ChatTurn,
+  type QuickAction,
+} from '../core/ai';
+import { chatKey, type Project } from '../core/library';
+import type { Transcript } from '../core/model';
+import type { AiEffort, AiModel } from '../core/settings';
+import { errorText, loadKey, streamAnswer } from '../shared/claude';
+import { clear, el } from '../shared/dom';
+
+/** The earlier turns that go with a new question. The first one always goes: it has the transcript. */
+const HISTORY_TURNS = 12;
+const MAX_STORED_TURNS = 100;
+
+export type StoredTurn = { role: 'user'; text: string; label: string; at: number } | { role: 'assistant'; answer: Answer; at: number };
+
+interface StoredChat {
+  updatedAt: number;
+  turns: StoredTurn[];
+}
+
+/** What a question needs from the side panel, read when the user asks. */
+export interface AskContext {
+  /** The library id of the meeting, for the chat history. */
+  id: string;
+  /** From prepare(): aliases, notes, and redaction applied. */
+  transcript: Transcript;
+  project: Project | null;
+  model: AiModel;
+  effort: AiEffort;
+  webSearch: boolean;
+  /** Keep the chat on this computer. False when Saved meetings is off: the chat stays only in this panel. */
+  keep: boolean;
+}
+
+export interface ChatDeps {
+  /** Null when no question can go now; the reason is in the availability. */
+  context(): AskContext | null;
+  /** Asks the user to accept the notice the first time. */
+  confirmSend(): Promise<boolean>;
+  revealLine(key: string): void;
+  copy(text: string): Promise<boolean>;
+}
+
+function isStoredTurn(value: unknown): value is StoredTurn {
+  if (typeof value !== 'object' || value === null) return false;
+  const turn = value as Record<string, unknown>;
+  if (turn.role === 'user') return typeof turn.text === 'string' && typeof turn.label === 'string';
+  if (turn.role === 'assistant') {
+    const answer = turn.answer as Record<string, unknown> | undefined;
+    return typeof answer === 'object' && answer !== null && Array.isArray(answer.parts);
+  }
+  return false;
+}
+
+export async function loadChat(id: string): Promise<StoredTurn[]> {
+  const stored = (await chrome.storage.local.get(chatKey(id)))[chatKey(id)] as Partial<StoredChat> | undefined;
+  return Array.isArray(stored?.turns) ? stored.turns.filter(isStoredTurn) : [];
+}
+
+async function saveChat(id: string, turns: StoredTurn[]): Promise<void> {
+  if (turns.length === 0) {
+    await chrome.storage.local.remove(chatKey(id));
+    return;
+  }
+  const chat: StoredChat = { updatedAt: Date.now(), turns: turns.slice(-MAX_STORED_TURNS) };
+  await chrome.storage.local.set({ [chatKey(id)]: chat });
+}
+
+/** The turns for the request: the first exchange, then the newest turns, then the new question. */
+export function requestTurns(stored: StoredTurn[], question: string): ChatTurn[] {
+  const all: ChatTurn[] = stored.map((turn) => (turn.role === 'user' ? { role: 'user', text: turn.text } : { role: 'assistant', text: answerText(turn.answer) || '(no answer)' }));
+  all.push({ role: 'user', text: question });
+  if (all.length <= HISTORY_TURNS + 1) return all;
+  // Keep the order user, assistant, user... : the tail starts on a user turn.
+  let tail = all.slice(-HISTORY_TURNS);
+  if (tail[0]?.role !== 'user') tail = tail.slice(1);
+  const head = all.slice(0, 2);
+  return [...head, ...tail];
+}
+
+export type Availability = { ready: true } | { ready: false; message: string; action?: { label: string; run(): void } };
+
+export class ChatView {
+  readonly element: HTMLElement;
+  private readonly log: HTMLElement;
+  private readonly input: HTMLTextAreaElement;
+  private readonly askButton: HTMLButtonElement;
+  private readonly stopButton: HTMLButtonElement;
+  private readonly newButton: HTMLButtonElement;
+  private readonly quick: HTMLElement;
+  private readonly status: HTMLElement;
+  private readonly blocked: HTMLElement;
+  private readonly total: HTMLElement;
+  private id: string | null = null;
+  private turns: StoredTurn[] = [];
+  private running: { id: string; controller: AbortController } | null = null;
+  private availability: Availability = { ready: false, message: '' };
+  private loadToken = 0;
+
+  constructor(private readonly deps: ChatDeps) {
+    this.blocked = el('div', { class: 'box', hidden: true });
+    this.quick = el(
+      'div',
+      { class: 'row quick' },
+      QUICK_ACTIONS.map((item) => el('button', { text: item.label, on: { click: () => void this.askQuick(item.id) } })),
+    );
+    this.log = el('div', { class: 'chat', attrs: { role: 'log', 'aria-label': 'Ask Claude answers', 'aria-live': 'polite' } });
+    this.input = el('textarea', {
+      placeholder: 'Ask about this meeting',
+      attrs: { 'aria-label': 'Question for Claude', rows: '2', maxlength: '4000' },
+    });
+    this.input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        void this.askTyped();
+      }
+    });
+    this.askButton = el('button', { class: 'primary', text: 'Ask', on: { click: () => void this.askTyped() } });
+    this.stopButton = el('button', { text: 'Stop', hidden: true, on: { click: () => this.running?.controller.abort() } });
+    this.newButton = el('button', { text: 'New chat', title: 'Delete this chat and start again', on: { click: () => void this.clearChat() } });
+    this.status = el('p', { class: 'quiet small', attrs: { role: 'status' } });
+    this.total = el('p', { class: 'quiet small' });
+    this.element = el('div', { class: 'stack' }, [
+      this.blocked,
+      this.quick,
+      this.log,
+      this.status,
+      el('div', { class: 'stack' }, [this.input, el('div', { class: 'row' }, [this.askButton, this.stopButton, this.newButton])]),
+      this.total,
+    ]);
+    this.render();
+  }
+
+  /** Why a question cannot go now, or ready. */
+  setAvailability(availability: Availability): void {
+    this.availability = availability;
+    this.renderControls();
+  }
+
+  /** Shows the chat of a meeting. A running answer of another meeting still finishes and is saved. */
+  async setMeeting(id: string | null): Promise<void> {
+    if (id === this.id) return;
+    this.id = id;
+    this.turns = [];
+    this.render();
+    if (!id) return;
+    const token = ++this.loadToken;
+    const turns = await loadChat(id);
+    if (token !== this.loadToken || this.id !== id) return;
+    this.turns = turns;
+    this.render();
+  }
+
+  /** A question from the line menu or a quick action. label is what the chat shows. */
+  async ask(question: string, label = question): Promise<void> {
+    if (this.running) {
+      this.status.textContent = 'Wait for the answer, or select Stop.';
+      return;
+    }
+    if (!this.availability.ready) {
+      this.status.textContent = this.availability.message;
+      return;
+    }
+    const context = this.deps.context();
+    if (!context) return;
+    if (!(await this.deps.confirmSend())) {
+      if (!this.input.value.trim() && label === question) this.input.value = question;
+      return;
+    }
+    const key = await loadKey();
+    if (!key) {
+      this.status.textContent = 'Add your Claude API key in Options > Ask Claude.';
+      return;
+    }
+
+    const id = context.id;
+    const history = id === this.id ? this.turns : context.keep ? await loadChat(id) : [];
+    const userTurn: StoredTurn = { role: 'user', text: question, label, at: Date.now() };
+    const params = buildRequest({
+      transcript: context.transcript,
+      project: context.project,
+      turns: requestTurns(history, question),
+      model: context.model,
+      effort: context.effort,
+      webSearch: context.webSearch,
+    });
+    const document = transcriptDocument(context.transcript);
+
+    const controller = new AbortController();
+    this.running = { id, controller };
+    if (id === this.id) this.turns = [...history, userTurn];
+    this.render();
+    const pending = el('div', { class: 'answer streaming' });
+    const pendingText = el('div', { class: 'answer-text' });
+    pending.append(pendingText);
+    this.log.append(pending);
+    this.status.textContent = 'Claude is reading the meeting...';
+    this.scrollToEnd();
+    try {
+      const message = await streamAnswer(
+        key,
+        params,
+        {
+          onText: (text) => {
+            if (this.id !== id) return;
+            if (this.status.textContent === 'Claude is reading the meeting...') this.status.textContent = '';
+            pendingText.textContent += text;
+            this.scrollToEnd(true);
+          },
+          onStatus: (text) => {
+            if (this.id === id) this.status.textContent = text;
+          },
+        },
+        controller.signal,
+      );
+      const answer = readAnswer(message, document, context.model, context.transcript);
+      const turns: StoredTurn[] = [...history, userTurn, { role: 'assistant', answer, at: Date.now() }];
+      if (context.keep) await saveChat(id, turns);
+      if (this.id === id) {
+        this.turns = turns;
+        this.status.textContent = '';
+      }
+    } catch (error) {
+      // The question was not answered: it goes back to the box, and the chat stays as it was.
+      if (this.id === id) {
+        this.turns = history;
+        this.status.textContent = errorText(error);
+        if (!this.input.value.trim() && label === question) this.input.value = question;
+      }
+    } finally {
+      this.running = null;
+      this.render();
+    }
+  }
+
+  private async askTyped(): Promise<void> {
+    const question = this.input.value.trim();
+    if (!question) return;
+    if (this.running || !this.availability.ready) {
+      await this.ask(question);
+      return;
+    }
+    this.input.value = '';
+    await this.ask(question);
+  }
+
+  private async askQuick(action: QuickAction): Promise<void> {
+    const context = this.deps.context();
+    if (!context) {
+      if (!this.availability.ready) this.status.textContent = this.availability.message;
+      return;
+    }
+    const label = QUICK_ACTIONS.find((item) => item.id === action)?.label ?? action;
+    await this.ask(quickPrompt(action, context.transcript), label);
+  }
+
+  private async clearChat(): Promise<void> {
+    if (!this.id || this.running) return;
+    this.turns = [];
+    await saveChat(this.id, []);
+    this.status.textContent = '';
+    this.render();
+  }
+
+  private renderControls(): void {
+    const ready = this.availability.ready;
+    clear(this.blocked);
+    this.blocked.hidden = ready;
+    if (!this.availability.ready) {
+      this.blocked.append(el('p', { text: this.availability.message }));
+      const action = this.availability.action;
+      if (action) this.blocked.append(el('div', { class: 'row' }, [el('button', { text: action.label, on: { click: () => action.run() } })]));
+    }
+    const busy = this.running !== null;
+    this.askButton.disabled = !ready || busy;
+    this.input.disabled = !ready;
+    for (const button of this.quick.querySelectorAll('button')) button.disabled = !ready || busy;
+    this.stopButton.hidden = !busy;
+    this.newButton.disabled = busy || this.turns.length === 0;
+  }
+
+  private render(): void {
+    clear(this.log);
+    let cost = 0;
+    for (const turn of this.turns) {
+      if (turn.role === 'user') {
+        this.log.append(el('div', { class: 'question', text: turn.label }));
+      } else {
+        cost += turn.answer.cost;
+        this.log.append(this.renderAnswer(turn.answer));
+      }
+    }
+    if (this.turns.length === 0) {
+      this.log.append(
+        el('p', {
+          class: 'quiet small',
+          text: 'Ask a question about the meeting, use a quick question, or select a time or a line in the conversation.',
+        }),
+      );
+    }
+    this.total.textContent = cost > 0 ? `This chat: ${formatCost(cost)} (estimate, billed to your API key).` : '';
+    this.renderControls();
+    this.scrollToEnd();
+  }
+
+  private renderAnswer(answer: Answer): HTMLElement {
+    const text = el('div', { class: 'answer-text' });
+    for (const part of answer.parts) {
+      text.append(part.text);
+      for (const source of part.sources) {
+        if (source.kind === 'line') {
+          text.append(
+            el('button', {
+              class: 'cite',
+              text: source.label,
+              title: source.quote,
+              attrs: { 'aria-label': `Go to the line: ${source.quote}` },
+              on: { click: () => this.deps.revealLine(source.key) },
+            }),
+          );
+        } else {
+          const host = (() => {
+            try {
+              return new URL(source.url).hostname.replace(/^www\./, '');
+            } catch {
+              return source.title;
+            }
+          })();
+          text.append(
+            el('a', {
+              class: 'cite web',
+              text: host,
+              title: `${source.title}\n${source.quote}`,
+              attrs: { href: source.url, target: '_blank', rel: 'noopener noreferrer' },
+            }),
+          );
+        }
+      }
+    }
+    const meta: string[] = [];
+    if (answer.webSearches > 0) meta.push(`${answer.webSearches} web ${answer.webSearches === 1 ? 'search' : 'searches'}`);
+    meta.push(formatCost(answer.cost));
+    const note = stopNote(answer.stopReason);
+    const copy = el('button', {
+      class: 'tool',
+      text: 'Copy',
+      on: {
+        click: () =>
+          void this.deps.copy(answerText(answer)).then((ok) => {
+            this.status.textContent = ok ? 'Copied the answer.' : 'The browser refused the copy.';
+          }),
+      },
+    });
+    return el('div', { class: 'answer' }, [
+      text,
+      ...(note ? [el('p', { class: 'warn small', text: note })] : []),
+      el('div', { class: 'row answer-meta' }, [el('span', { class: 'quiet small', text: meta.join(' · ') }), copy]),
+    ]);
+  }
+
+  private scrollToEnd(onlyIfNear = false): void {
+    if (onlyIfNear && this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight > 80) return;
+    this.log.scrollTop = this.log.scrollHeight;
+  }
+}

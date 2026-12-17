@@ -5,8 +5,22 @@ import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 const watch = process.argv.includes('--watch');
 const outdir = 'dist';
 
+// esbuild keeps the comments of a package, and some have Unicode characters
+// (the Claude SDK). A \uXXXX escape means the same in code and is plain ASCII.
+const asciiPackages = {
+  name: 'ascii-packages',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]node_modules[\\/].*\.m?js$/ }, async (args) => {
+      const text = await readFile(args.path, 'utf8');
+      const contents = text.replace(/[^\x00-\x7f]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+      return { contents, loader: 'js' };
+    });
+  },
+};
+
 const common = {
   bundle: true,
+  plugins: [asciiPackages],
   target: 'chrome116',
   // Chrome refuses a content script that has some Unicode characters, so the output is ASCII.
   charset: 'ascii',
@@ -27,6 +41,9 @@ const scripts = {
 const pages = {
   ...common,
   format: 'esm',
+  // The side panel and the options page share one copy of the Claude SDK.
+  splitting: true,
+  chunkNames: 'chunks/[name]-[hash]',
   entryPoints: {
     'background/worker': 'src/background/worker.ts',
     'sidepanel/panel': 'src/sidepanel/panel.ts',

@@ -1,16 +1,20 @@
 # Recap Export
 
 Recap Export is a Chrome extension (Manifest V3) that exports Microsoft Teams meeting
-transcripts. All processing is local. The extension has no server and sends no data.
+transcripts. All processing is local. The extension has no server and sends no data, except
+when you turn on **Ask Claude**: then your questions go to the Claude API with your own key.
 
 "Recap Export" is a working name. The product has no affiliation with Microsoft.
 
 ## Status
 
-Version 0.3.0. Read this before you use it.
+Version 0.4.0. Read this before you use it.
 
-- **Tested:** 98 unit and DOM tests, and a browser test that loads the built extension in
-  Chrome for Testing 158 with a mock Teams page.
+- **Tested:** 123 unit and DOM tests, and a browser test that loads the built extension in
+  Chrome for Testing 158 with a mock Teams page and a mock Claude API.
+- **Not tested against the real Claude API:** Ask Claude passes with a mock API that sends
+  the documented stream events. Test it with your key first: **Options > Ask Claude > Test
+  key**, then ask a question about a saved meeting.
 - **Tested on a live page:** the live caption recorder ran on a real Teams meeting on
   teams.cloud.microsoft (December 2026). The caption selectors come from that page.
 - **Not tested on a live page (version 0.3.0):** the call-control selectors that detect a
@@ -35,6 +39,8 @@ Version 0.3.0. Read this before you use it.
 | Meeting | At the end of a meeting, the recording is saved, and (optional) downloaded in the default format. |
 | Meeting | A warning when the live captions are off in a meeting, with a button that turns them on. |
 | Alerts | An alert when someone says your name or a keyword: on the page, in the side panel, and (optional) on the desktop. |
+| Projects | Put saved meetings in projects, for example one for each client, with a background text for Ask Claude. New meetings go to the active project. |
+| Ask Claude | Optional, off by default. Ask about a meeting with your own Claude API key: quick questions (summary, action items, decisions, what did I miss), and a click on a line for **What are they talking about?**, **Cite this**, **Research this**, **Verify this**, or your own question. Answers cite the lines they use; a click goes to the line. |
 | Capture | Optional network capture (experimental, off by default). Reads the transcript payload that the page loads. |
 | Formats | Plain text, Markdown, compact AI text, chunked AI text, WebVTT, SRT, JSON, CSV, Word (DOCX). |
 | Control | Time range, speaker selection, text search, speaker rename, anonymous speaker names. |
@@ -129,6 +135,51 @@ meetings** (30 days by default; 0 keeps the meetings). A recap transcript or an 
 can be saved with **Save to library**. If you delete a meeting that the tab is still
 recording, the extension does not save it again in this browser session.
 
+### Projects
+
+Add projects in **Options > Projects**, for example one for each client. A project has a name
+and an optional background text: who the client is, the people and their roles, terms and
+abbreviations. Ask Claude gets the background with each question about a meeting of the
+project.
+
+New meetings go to the project in **New meetings go to** (in the options and at the top of
+**Saved meetings**). Move a saved meeting to another project with its project menu, and show
+the meetings of one project with **Show**. Deleting a project keeps its meetings, with no
+project.
+
+Each Chrome profile has its own projects, saved meetings, settings, and API key. To keep
+clients apart, use one Chrome profile for each client.
+
+### Ask Claude
+
+Ask Claude is off until you turn it on in **Options > Ask Claude**. It uses your own Claude
+API key from the Claude Console (platform.claude.com > API keys), and Anthropic bills the use
+to that key.
+
+1. Paste the key in **Options > Ask Claude** and select **Save key**. Chrome asks for direct
+   access to api.anthropic.com. Ask Claude works without it, but the connection is more
+   reliable with it. **Test key** checks the key with a free request.
+2. In the side panel, open a meeting (live, saved, or imported). The **Ask Claude** section
+   has quick questions and a box for your own question.
+3. In the conversation, select the time or the text of a line. A menu opens under the line:
+   **What are they talking about?**, **Cite this**, **Research this**, **Verify this**, a box
+   for your own question about the line, and **Copy quote** (no network). Select part of a
+   line first to ask about only that part.
+4. The first question shows a notice about what goes to Anthropic. **Send** accepts it.
+
+The answer streams into the chat. A small button after a statement is its source: a line of
+the meeting (select it to go to the line) or a web page (opens in a new tab). **Research**,
+**Verify**, and **Cite** use web search when it is on in the options. Each answer shows an
+estimate of its cost. Each meeting keeps its own chat on this computer; **New chat** deletes
+it, and deleting the meeting deletes it too.
+
+What goes to Anthropic with each question: the lines of the meeting so far, after your
+privacy settings (hidden names, removed email addresses and phone numbers, your redaction
+patterns, your speaker names); your bookmarks, action items, and notes; the project
+background; the earlier questions and answers of the chat; and the question. The default
+model is Claude Opus 5.5 at low effort, which answers fast enough to use in a meeting. Select
+another model or effort in the options.
+
 ### Alerts
 
 Add words or names in **Options > Alerts**, one on each line, for example your name. When a
@@ -179,8 +230,17 @@ talk_ms = (segments["endMs"] - segments["startMs"]).groupby(segments["speaker"])
 
 ## Privacy and security
 
-- The extension makes no network requests. The manifest sets `connect-src 'none'` for the
-  extension pages, so a reviewer can verify this.
+- The extension makes no network requests, except Ask Claude when you turn it on. The
+  manifest sets `connect-src https://api.anthropic.com` for the extension pages, so a
+  reviewer can verify that no other host is possible. Only the side panel and the options
+  page call the Claude API; the content script on the Teams page has no access to the key.
+- **Ask Claude** (off by default) sends the meeting text, your notes, the project background,
+  and your question to Anthropic only when you ask. The privacy settings apply first. The
+  API key is in `chrome.storage.local` of this profile, or, with **Keep the key after the
+  browser closes** off, in `chrome.storage.session` until the browser closes. Anthropic
+  handles the data under the terms of your Claude Console account. Make sure the people in
+  the meeting and your organization permit this. An admin can turn it off with the
+  `aiDisabled` policy.
 - Settings stay in `chrome.storage.local`. They do not sync to an account.
 - The last capture of each tab, and the recorded live captions of each tab, stay in
   `chrome.storage.session`. Chrome deletes them when the browser closes, and the extension
@@ -189,6 +249,8 @@ talk_ms = (segments["endMs"] - segments["startMs"]).groupby(segments["speaker"])
   notes, in `chrome.storage.local` of this browser profile until the retention period ends or
   you delete it. It is not encrypted beyond what the operating system gives the profile, and
   it does not sync. Turn it off in the options if other people use this profile.
+- The optional host permission for `https://api.anthropic.com/*` lets Chrome skip the CORS
+  check for the Claude API. Chrome asks for it when you save or test a key.
 - Desktop alerts use the optional `notifications` permission. Chrome asks for it only when you
   select **Turn on desktop alerts**.
 - The extension does not read, store, or send access tokens or cookies.
@@ -210,7 +272,7 @@ src/
   content/      content script: adapters, capture loop, page control
   injected/     MAIN-world network observer (optional)
   background/   service worker
-  sidepanel/    preview, filters, export, import, diagnostics
+  sidepanel/    conversation, Ask Claude chat, saved meetings, preview, export, import
   popup/        toolbar popup
   options/      options page
   shared/       messages, storage, clipboard and download actions
@@ -248,5 +310,10 @@ real transcripts.
   (`#hangup-button` and similar). They are not verified on a live meeting yet.
 - **Turn on captions** sends the Teams shortcut to the page. If a Teams version ignores it,
   the button uses the menu; menu labels in other languages than English are not matched.
-- These plan items are not built: on-device summary, Microsoft Graph mode, Edge Add-ons release.
+- Ask Claude sends the whole meeting so far with each question. A long meeting costs more for
+  each question; the prompt cache lowers the cost of questions that come close together when
+  no new lines arrived.
+- During a live meeting, a cited line that the captions changed later can show different
+  text than the answer quotes.
+- These plan items are not built: Microsoft Graph mode, Edge Add-ons release.
 - The project uses the [MIT License](LICENSE).

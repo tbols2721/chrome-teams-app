@@ -36,6 +36,60 @@ export interface LibraryEntry {
   method: CaptureMethod;
   /** True after the meeting ended. A recording that is still growing is false. */
   ended: boolean;
+  /** The project of the meeting, or null for no project. */
+  projectId?: string | null;
+}
+
+/** A group of meetings, for example one client. */
+export interface Project {
+  id: string;
+  name: string;
+  /** Background that Ask Claude gets with each question about a meeting of this project. */
+  context: string;
+  createdAt: number;
+}
+
+export const PROJECTS_KEY = 'library:projects';
+export const chatKey = (id: string): string => `chat:${id}`;
+export const MAX_PROJECTS = 200;
+export const MAX_PROJECT_CONTEXT = 4000;
+
+/** Checks the stored project list, which can be old or invalid. */
+export function sanitizeProjects(value: unknown): Project[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const projects: Project[] = [];
+  for (const item of value.slice(0, MAX_PROJECTS) as unknown[]) {
+    if (typeof item !== 'object' || item === null) continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== 'string' || !record.id || seen.has(record.id)) continue;
+    const name = typeof record.name === 'string' ? record.name.trim().slice(0, 100) : '';
+    if (!name) continue;
+    seen.add(record.id);
+    projects.push({
+      id: record.id,
+      name,
+      context: typeof record.context === 'string' ? record.context.slice(0, MAX_PROJECT_CONTEXT) : '',
+      createdAt: typeof record.createdAt === 'number' ? record.createdAt : 0,
+    });
+  }
+  return projects.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The project of a saved meeting: a meeting that is in the library keeps its
+ * project; a new one goes to the active project, if that project exists.
+ */
+export function projectForSave(existing: LibraryEntry | undefined, activeProjectId: string, projects: Project[]): string | null {
+  if (existing) return existing.projectId ?? null;
+  return projects.some((project) => project.id === activeProjectId) ? activeProjectId : null;
+}
+
+/** The meetings of a project. "all" is every meeting, "none" the meetings with no project. */
+export function entriesOf(entries: LibraryEntry[], filter: string): LibraryEntry[] {
+  if (filter === 'all') return entries;
+  if (filter === 'none') return entries.filter((entry) => !entry.projectId);
+  return entries.filter((entry) => entry.projectId === filter);
 }
 
 export const LIBRARY_INDEX_KEY = 'library:index';
@@ -144,8 +198,9 @@ export function withAnnotations(
   return { ...transcript, notes: [...transcript.notes, ...sorted(notes)], tasks: [...transcript.tasks, ...sorted(tasks)] };
 }
 
-export function entryFor(transcript: Transcript, savedAt: number, ended: boolean): LibraryEntry {
+export function entryFor(transcript: Transcript, savedAt: number, ended: boolean, projectId: string | null = null): LibraryEntry {
   return {
+    projectId,
     id: transcriptId(transcript),
     title: transcript.meeting.title,
     start: transcript.meeting.start,

@@ -1,8 +1,13 @@
 // The options page.
 
 import { EXPORTERS, type FormatId } from '../core/exporters';
-import { allowedFormats, DEFAULT_SETTINGS, type Policy, type Settings } from '../core/settings';
-import { el } from '../shared/dom';
+import { AI_MODEL_LABELS } from '../core/ai';
+import { MAX_PROJECT_CONTEXT, PROJECTS_KEY, type Project } from '../core/library';
+import { AI_EFFORTS, AI_MODELS, allowedFormats, DEFAULT_SETTINGS, type Policy, type Settings } from '../core/settings';
+import { API_ORIGIN, errorText, forgetKey, hasApiAccess, loadKey, moveKey, requestApiAccess, saveKey, testKey } from '../shared/claude';
+import { clear, el } from '../shared/dom';
+import { loadProjects } from '../shared/library';
+import { send } from '../shared/messages';
 import { loadPolicy, loadSettings, saveSettings } from '../shared/store';
 
 const OPTIONAL_HOSTS: Array<{ label: string; origins: string[] }> = [
@@ -119,6 +124,196 @@ function selectorsEditor(): HTMLElement {
   );
 }
 
+// --- Projects ---------------------------------------------------------------------
+
+function newProjectId(): string {
+  return `p-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** The projects of this browser profile, the active project, and the background for Ask Claude. */
+async function projectsEditor(): Promise<HTMLElement> {
+  const box = el('div', { class: 'stack' });
+  const render = async (): Promise<void> => {
+    const projects = await loadProjects();
+    clear(box);
+    const active = el('select');
+    active.append(el('option', { value: '', text: 'No project' }));
+    for (const project of projects) active.append(el('option', { value: project.id, text: project.name }));
+    active.value = projects.some((project) => project.id === settings.activeProjectId) ? settings.activeProjectId : '';
+    active.addEventListener('change', () => void save({ activeProjectId: active.value }));
+    box.append(field('New meetings go to', active, 'The side panel can move a saved meeting to another project.'));
+
+    for (const project of projects) {
+      const name = el('input', { type: 'text', value: project.name, attrs: { maxlength: '100', 'aria-label': `Name of ${project.name}` } });
+      const context = el('textarea', {
+        value: project.context,
+        placeholder: 'Optional background for Ask Claude: the client, the people and their roles, terms and abbreviations.',
+        attrs: { maxlength: String(MAX_PROJECT_CONTEXT), 'aria-label': `Background for ${project.name}` },
+      });
+      const store = (): void => {
+        const next: Project = { ...project, name: name.value.trim() || project.name, context: context.value };
+        void send({ type: 'project-save', project: next }).then(() => (saved.textContent = 'Saved.'));
+      };
+      name.addEventListener('change', store);
+      context.addEventListener('change', store);
+      let armed = false;
+      const remove = el('button', { text: 'Delete project' });
+      remove.addEventListener('click', () => {
+        if (!armed) {
+          armed = true;
+          remove.textContent = 'Select again: the meetings stay, with no project';
+          remove.classList.add('danger');
+          return;
+        }
+        void send({ type: 'project-delete', id: project.id });
+      });
+      box.append(el('div', { class: 'box stack project' }, [name, context, el('div', { class: 'row' }, [remove])]));
+    }
+
+    const newName = el('input', { type: 'text', placeholder: 'Project or client name', attrs: { maxlength: '100', 'aria-label': 'New project name' } });
+    const add = (): void => {
+      const value = newName.value.trim();
+      if (!value) return;
+      const project: Project = { id: newProjectId(), name: value, context: '', createdAt: Date.now() };
+      void send({ type: 'project-save', project }).then(() => {
+        // The first project becomes the active one: new meetings go there.
+        if (projects.length === 0) void save({ activeProjectId: project.id });
+      });
+    };
+    newName.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') add();
+    });
+    box.append(el('div', { class: 'row' }, [newName, el('button', { text: 'Add project', on: { click: add } })]));
+  };
+  await render();
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && PROJECTS_KEY in changes) void render();
+  });
+  return box;
+}
+
+// --- Ask Claude -------------------------------------------------------------------
+
+async function aiEditor(policy: Policy): Promise<HTMLElement> {
+  const blocked = policy.aiDisabled || policy.exportDisabled;
+  const keyState = el('span', { class: 'quiet', attrs: { role: 'status' } });
+  const accessState = el('span', { class: 'quiet' });
+  const keyInput = el('input', {
+    type: 'password',
+    placeholder: 'sk-ant-...',
+    attrs: { autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Claude API key' },
+  });
+  const testState = el('span', { class: 'quiet', attrs: { role: 'status' } });
+
+  const refresh = async (): Promise<void> => {
+    const key = await loadKey();
+    keyState.textContent = key ? `A key is saved (ends in ${key.slice(-4)}).` : 'No key is saved.';
+    accessState.textContent = (await hasApiAccess())
+      ? 'Direct access to api.anthropic.com is on.'
+      : 'Direct access to api.anthropic.com is off. Ask Claude works without it; the extension asks for it when you save or test a key, because it makes the connection more reliable.';
+  };
+
+  const saveButton = el('button', { class: 'primary', text: 'Save key' });
+  saveButton.addEventListener('click', () => {
+    const value = keyInput.value.trim();
+    if (!value) return;
+    // In the click: the browser asks for the access only in a user action.
+    const access = requestApiAccess();
+    void (async () => {
+      await saveKey(value, settings.aiRememberKey);
+      keyInput.value = '';
+      await access.catch(() => false);
+      await refresh();
+      await runTest();
+    })();
+  });
+  const runTest = async (): Promise<void> => {
+    const key = await loadKey();
+    if (!key) {
+      testState.textContent = 'Save a key first.';
+      return;
+    }
+    testState.textContent = 'Testing the key...';
+    try {
+      const name = await testKey(key, settings.aiModel);
+      testState.textContent = `The key works with ${name}.`;
+    } catch (error) {
+      testState.textContent = errorText(error);
+    }
+  };
+  const testButton = el('button', { text: 'Test key' });
+  testButton.addEventListener('click', () => {
+    const access = requestApiAccess();
+    void access
+      .catch(() => false)
+      .then(runTest)
+      .then(refresh);
+  });
+  const removeButton = el('button', { text: 'Remove key' });
+  removeButton.addEventListener('click', () => void forgetKey().then(refresh).then(() => (testState.textContent = 'The key is removed.')));
+  const revokeButton = el('button', { text: 'Turn off direct access' });
+  revokeButton.addEventListener('click', () => void chrome.permissions.remove({ origins: [API_ORIGIN] }).then(refresh));
+
+  const remember = el('input', { type: 'checkbox', checked: settings.aiRememberKey });
+  remember.addEventListener('change', () => void save({ aiRememberKey: remember.checked }).then(() => moveKey(remember.checked)).then(refresh));
+
+  const modelSelect = el('select');
+  for (const model of AI_MODELS) modelSelect.append(el('option', { value: model, text: AI_MODEL_LABELS[model] }));
+  modelSelect.value = settings.aiModel;
+  modelSelect.addEventListener('change', () => void save({ aiModel: modelSelect.value as Settings['aiModel'] }));
+
+  const effortSelect = el('select');
+  const effortLabels: Record<(typeof AI_EFFORTS)[number], string> = {
+    low: 'Low: fast answers (recommended in a meeting)',
+    medium: 'Medium',
+    high: 'High: more careful, slower, costs more',
+  };
+  for (const effort of AI_EFFORTS) effortSelect.append(el('option', { value: effort, text: effortLabels[effort] }));
+  effortSelect.value = settings.aiEffort;
+  effortSelect.addEventListener('change', () => void save({ aiEffort: effortSelect.value as Settings['aiEffort'] }));
+
+  const resetNotice = el('button', { text: 'Show the Ask Claude notice again' });
+  resetNotice.addEventListener('click', () => void save({ aiNoticeAccepted: false }));
+
+  await refresh();
+  chrome.storage.onChanged.addListener((changes) => {
+    if ('ai:key' in changes) void refresh();
+  });
+  return el('div', { class: 'stack' }, [
+    toggle(
+      'Turn on Ask Claude',
+      'aiEnabled',
+      blocked,
+      'Ask questions about a meeting in the side panel, or select a line in the conversation to ask what it means, to find ' +
+        'sources, or to check it. The meeting text, your notes, and your question go to the Claude API of Anthropic with your own ' +
+        'API key, and the use is billed to that key. Nothing goes until you ask. Your privacy settings apply first.',
+    ),
+    el('p', {
+      class: 'quiet small',
+      text: 'Get a key in the Claude Console (platform.claude.com) under API keys. The key stays in this browser profile. The Teams page never gets it.',
+    }),
+    el('div', { class: 'row' }, [keyInput, saveButton]),
+    el('div', { class: 'row' }, [keyState, testButton, removeButton]),
+    testState,
+    el('label', { class: 'check' }, [remember, 'Keep the key after the browser closes']),
+    el('span', { class: 'quiet small', text: 'Off: the key is kept only until the browser closes, and you add it again each time.' }),
+    field(
+      'Model',
+      modelSelect,
+      'Prices in US dollars for one million input / output tokens. Each question sends the meeting so far: one hour of talk is about 15,000 to 20,000 tokens.',
+    ),
+    field('Effort', effortSelect),
+    toggle(
+      'Let Claude search the web for "research", "verify", and "cite"',
+      'aiWebSearch',
+      policy.aiWebSearchDisabled,
+      'The search terms come from the meeting. Anthropic bills each web search to your key, on top of the tokens.',
+    ),
+    el('div', { class: 'row' }, [accessState, revokeButton]),
+    resetNotice,
+  ]);
+}
+
 function policySummary(policy: Policy): HTMLElement | null {
   const lines: string[] = [];
   if (policy.exportDisabled) lines.push('Export is disabled.');
@@ -130,6 +325,8 @@ function policySummary(policy: Policy): HTMLElement | null {
   if (policy.captionCaptureDisabled) lines.push('Live caption capture is disabled.');
   if (policy.libraryDisabled) lines.push('Saved meetings are disabled.');
   if (policy.libraryMaxDays > 0) lines.push(`Saved meetings are deleted after ${policy.libraryMaxDays} days at the latest.`);
+  if (policy.aiDisabled) lines.push('Ask Claude is disabled.');
+  if (policy.aiWebSearchDisabled) lines.push('Web search in Ask Claude is disabled.');
   if (lines.length === 0) return null;
   return el('div', { class: 'warn' }, [
     el('p', { text: 'Your organization manages these settings:' }),
@@ -163,7 +360,10 @@ async function main(): Promise<void> {
 
   app.append(
     el('h1', { text: 'Recap Export options' }),
-    el('p', { class: 'quiet', text: 'Settings stay on this device. The extension sends no data to a server.' }),
+    el('p', {
+      class: 'quiet',
+      text: 'Settings stay on this device. The extension sends no data to a server, except your questions to Claude when you turn on Ask Claude.',
+    }),
     saved,
     policySummary(policy) ?? '',
 
@@ -223,6 +423,16 @@ async function main(): Promise<void> {
       policy.exportDisabled,
       'In the default format, to your Downloads folder. You accept the export notice one time first.',
     ),
+
+    el('h2', { text: 'Projects' }),
+    el('p', {
+      class: 'quiet',
+      text: 'Put saved meetings in projects, for example one for each client. Each Chrome profile has its own projects, saved meetings, and settings, so you can use one profile for each client.',
+    }),
+    await projectsEditor(),
+
+    el('h2', { text: 'Ask Claude' }),
+    await aiEditor(policy),
 
     el('h2', { text: 'Alerts' }),
     field(

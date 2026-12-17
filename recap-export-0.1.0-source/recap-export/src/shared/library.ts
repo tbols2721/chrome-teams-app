@@ -12,8 +12,13 @@ import {
   libraryItemKey,
   sanitizeAnnotations,
   transcriptId,
+  chatKey,
+  projectForSave,
+  PROJECTS_KEY,
+  sanitizeProjects,
   type Annotations,
   type LibraryEntry,
+  type Project,
 } from '../core/library';
 
 export async function loadIndex(): Promise<LibraryEntry[]> {
@@ -42,6 +47,11 @@ export async function saveAnnotations(id: string, annotations: Annotations): Pro
   }
 }
 
+export async function loadProjects(): Promise<Project[]> {
+  const stored = await chrome.storage.local.get(PROJECTS_KEY);
+  return sanitizeProjects(stored[PROJECTS_KEY]);
+}
+
 /** Newest first. */
 function sortEntries(entries: LibraryEntry[]): LibraryEntry[] {
   return [...entries].sort((a, b) => b.savedAt - a.savedAt);
@@ -67,13 +77,50 @@ async function deletedIds(): Promise<string[]> {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 }
 
-/** Worker only, inside serial(). Saves or replaces one meeting. Null when the user deleted it. */
-export async function writeTranscriptNow(model: Transcript, ended: boolean, now = Date.now()): Promise<LibraryEntry | null> {
-  const entry = entryFor(model, now, ended);
-  if ((await deletedIds()).includes(entry.id)) return null;
-  const index = (await loadIndex()).filter((item) => item.id !== entry.id);
+/**
+ * Worker only, inside serial(). Saves or replaces one meeting. A new meeting
+ * goes to the active project. Null when the user deleted it.
+ */
+export async function writeTranscriptNow(
+  model: Transcript,
+  ended: boolean,
+  activeProjectId = '',
+  now = Date.now(),
+): Promise<LibraryEntry | null> {
+  const id = transcriptId(model);
+  if ((await deletedIds()).includes(id)) return null;
+  const all = await loadIndex();
+  const projectId = projectForSave(
+    all.find((item) => item.id === id),
+    activeProjectId,
+    await loadProjects(),
+  );
+  const entry = entryFor(model, now, ended, projectId);
+  const index = all.filter((item) => item.id !== id);
   await chrome.storage.local.set({ [libraryItemKey(entry.id)]: model, [LIBRARY_INDEX_KEY]: sortEntries([entry, ...index]) });
   return entry;
+}
+
+/** Worker only, inside serial(). Moves meetings to a project, or to no project (null). */
+export async function moveEntriesNow(ids: string[], projectId: string | null): Promise<void> {
+  const projects = await loadProjects();
+  const target = projectId && projects.some((project) => project.id === projectId) ? projectId : null;
+  const move = new Set(ids);
+  const index = (await loadIndex()).map((entry) => (move.has(entry.id) ? { ...entry, projectId: target } : entry));
+  await chrome.storage.local.set({ [LIBRARY_INDEX_KEY]: index });
+}
+
+/** Worker only, inside serial(). Adds or changes a project. */
+export async function saveProjectNow(project: Project): Promise<void> {
+  const projects = (await loadProjects()).filter((item) => item.id !== project.id);
+  await chrome.storage.local.set({ [PROJECTS_KEY]: sanitizeProjects([...projects, project]) });
+}
+
+/** Worker only, inside serial(). Deletes a project. Its meetings stay, with no project. */
+export async function deleteProjectNow(id: string): Promise<void> {
+  const projects = (await loadProjects()).filter((item) => item.id !== id);
+  const index = (await loadIndex()).map((entry) => (entry.projectId === id ? { ...entry, projectId: null } : entry));
+  await chrome.storage.local.set({ [PROJECTS_KEY]: projects, [LIBRARY_INDEX_KEY]: index });
 }
 
 /**
@@ -84,7 +131,7 @@ export async function deleteEntriesNow(ids: string[], remember: boolean): Promis
   if (ids.length === 0) return;
   const drop = new Set(ids);
   const index = (await loadIndex()).filter((item) => !drop.has(item.id));
-  await chrome.storage.local.remove(ids.flatMap((id) => [libraryItemKey(id), annotationsKey(id)]));
+  await chrome.storage.local.remove(ids.flatMap((id) => [libraryItemKey(id), annotationsKey(id), chatKey(id)]));
   await chrome.storage.local.set({ [LIBRARY_INDEX_KEY]: index });
   if (remember) {
     const deleted = [...(await deletedIds()).filter((id) => !drop.has(id)), ...ids].slice(-MAX_DELETED);
@@ -106,7 +153,9 @@ export async function pruneLibraryNow(days: number, now = Date.now()): Promise<n
     const all = await chrome.storage.local.get(null);
     const orphans = Object.entries(all)
       .filter(([key, value]) => {
-        if (!key.startsWith('notes:') || kept.has(key.slice('notes:'.length))) return false;
+        // Notes and Ask Claude chats of transcripts that are not in the library.
+        const prefix = key.startsWith('notes:') ? 'notes:' : key.startsWith('chat:') ? 'chat:' : null;
+        if (!prefix || kept.has(key.slice(prefix.length))) return false;
         const updatedAt = (value as { updatedAt?: unknown } | null)?.updatedAt;
         return typeof updatedAt !== 'number' || updatedAt < limit;
       })
@@ -119,6 +168,10 @@ export async function pruneLibraryNow(days: number, now = Date.now()): Promise<n
 /** Worker only, inside serial(). Deletes all meetings (the policy turned the library off). */
 export async function purgeLibraryNow(): Promise<void> {
   await deleteEntriesNow((await loadIndex()).map((entry) => entry.id), true);
+  // Also the notes and chats of meetings that were never saved.
+  const all = await chrome.storage.local.get(null);
+  const left = Object.keys(all).filter((key) => key.startsWith('notes:') || key.startsWith('chat:'));
+  if (left.length > 0) await chrome.storage.local.remove(left);
 }
 
 export { transcriptId };

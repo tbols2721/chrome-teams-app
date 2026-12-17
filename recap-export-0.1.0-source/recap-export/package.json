@@ -1,6 +1,6 @@
 {
   "name": "recap-export",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Chrome extension that exports Microsoft Teams meeting transcripts. All processing is local.",
   "private": true,
   "license": "MIT",
@@ -20,5 +20,8 @@
     "playwright-core": "^1.50.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0"
   }
 }

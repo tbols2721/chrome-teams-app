@@ -42,7 +42,24 @@ export interface Settings {
   warnCaptionsOff: boolean;
   /** Words and names that start an alert when someone says them. */
   alertKeywords: string[];
+  /** New saved meetings go to this project. Empty: no project. */
+  activeProjectId: string;
+  /** Ask Claude: sends the meeting text to the Claude API with the user's own key. Off until the user turns it on. */
+  aiEnabled: boolean;
+  aiModel: AiModel;
+  aiEffort: AiEffort;
+  /** Claude can search the web for "research", "verify", and "cite". */
+  aiWebSearch: boolean;
+  /** The user accepted the notice that the meeting text goes to Anthropic. */
+  aiNoticeAccepted: boolean;
+  /** Keeps the API key after the browser closes. Off: the key is in session storage only. */
+  aiRememberKey: boolean;
 }
+
+export const AI_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const;
+export type AiModel = (typeof AI_MODELS)[number];
+export const AI_EFFORTS = ['low', 'medium', 'high'] as const;
+export type AiEffort = (typeof AI_EFFORTS)[number];
 
 export const DEFAULT_SETTINGS: Settings = {
   defaultFormat: 'md',
@@ -67,6 +84,13 @@ export const DEFAULT_SETTINGS: Settings = {
   downloadOnEnd: false,
   warnCaptionsOff: true,
   alertKeywords: [],
+  activeProjectId: '',
+  aiEnabled: false,
+  aiModel: 'claude-opus-5-5',
+  aiEffort: 'low',
+  aiWebSearch: true,
+  aiNoticeAccepted: false,
+  aiRememberKey: true,
 };
 
 export interface Policy {
@@ -82,6 +106,10 @@ export interface Policy {
   libraryDisabled: boolean;
   /** The longest time in days that the library keeps a meeting. 0 sets no limit. */
   libraryMaxDays: number;
+  /** The user cannot send meeting text to the Claude API. */
+  aiDisabled: boolean;
+  /** Claude cannot search the web. */
+  aiWebSearchDisabled: boolean;
   noticeText: string;
 }
 
@@ -95,6 +123,8 @@ export const DEFAULT_POLICY: Policy = {
   captionCaptureDisabled: false,
   libraryDisabled: false,
   libraryMaxDays: 0,
+  aiDisabled: false,
+  aiWebSearchDisabled: false,
   noticeText: '',
 };
 
@@ -171,6 +201,13 @@ export function sanitizeSettings(raw: unknown): Settings {
     alertKeywords: strings(source.alertKeywords)
       .map((keyword) => keyword.trim().slice(0, 100))
       .filter((keyword) => keyword.length > 0),
+    activeProjectId: typeof source.activeProjectId === 'string' ? source.activeProjectId.slice(0, 100) : '',
+    aiEnabled: bool(source.aiEnabled, DEFAULT_SETTINGS.aiEnabled),
+    aiModel: (AI_MODELS as readonly unknown[]).includes(source.aiModel) ? (source.aiModel as AiModel) : DEFAULT_SETTINGS.aiModel,
+    aiEffort: (AI_EFFORTS as readonly unknown[]).includes(source.aiEffort) ? (source.aiEffort as AiEffort) : DEFAULT_SETTINGS.aiEffort,
+    aiWebSearch: bool(source.aiWebSearch, DEFAULT_SETTINGS.aiWebSearch),
+    aiNoticeAccepted: bool(source.aiNoticeAccepted, DEFAULT_SETTINGS.aiNoticeAccepted),
+    aiRememberKey: bool(source.aiRememberKey, DEFAULT_SETTINGS.aiRememberKey),
   };
 }
 
@@ -192,6 +229,8 @@ export function sanitizePolicy(raw: unknown): Policy {
     captionCaptureDisabled: bool(source.captionCaptureDisabled, false),
     libraryDisabled: bool(source.libraryDisabled, false),
     libraryMaxDays: int(source.libraryMaxDays, 0, 0, 3650),
+    aiDisabled: bool(source.aiDisabled, false),
+    aiWebSearchDisabled: bool(source.aiWebSearchDisabled, false),
     noticeText: typeof source.noticeText === 'string' ? source.noticeText.slice(0, 1000) : '',
   };
   if (policy.allowedFormats && policy.allowedFormats.length === 0) policy.exportDisabled = true;
@@ -221,4 +260,13 @@ export function captionCaptureOn(settings: Settings, policy: Policy): boolean {
 /** The library keeps meetings only when the user wants it and the policy permits it. */
 export function libraryOn(settings: Settings, policy: Policy): boolean {
   return settings.saveToLibrary && !policy.libraryDisabled && !policy.exportDisabled;
+}
+
+/** Ask Claude is on only when the user turned it on and the policy permits it. */
+export function aiOn(settings: Settings, policy: Policy): boolean {
+  return settings.aiEnabled && !policy.aiDisabled && !policy.exportDisabled;
+}
+
+export function aiWebSearchOn(settings: Settings, policy: Policy): boolean {
+  return aiOn(settings, policy) && settings.aiWebSearch && !policy.aiWebSearchDisabled;
 }

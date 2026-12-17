@@ -3,7 +3,16 @@
 
 import { libraryOn, networkCaptureOn } from '../core/settings';
 import { retentionDays } from '../core/library';
-import { deleteEntriesNow, pruneLibraryNow, purgeLibraryNow, serial, writeTranscriptNow } from '../shared/library';
+import {
+  deleteEntriesNow,
+  deleteProjectNow,
+  moveEntriesNow,
+  pruneLibraryNow,
+  purgeLibraryNow,
+  saveProjectNow,
+  serial,
+  writeTranscriptNow,
+} from '../shared/library';
 import type { Transcript } from '../core/model';
 import {
   NO_FRAME_STATE,
@@ -128,15 +137,30 @@ async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSend
       return serial(async () => {
         const [settings, policy] = await Promise.all([loadSettings(), loadPolicy()]);
         if (!libraryOn(settings, policy) || model.segments.length === 0) return { ok: false };
-        const entry = await writeTranscriptNow(model, ended === true);
+        const entry = await writeTranscriptNow(model, ended === true, settings.activeProjectId);
         if (!entry) return { ok: false, deleted: true };
         await pruneLibraryNow(retentionDays(settings.libraryDays, policy.libraryMaxDays));
-        return { ok: true, id: entry.id };
+        return { ok: true, id: entry.id, projectId: entry.projectId ?? null };
       });
     }
     case 'library-delete': {
       const ids = message.ids.filter((id) => typeof id === 'string');
       await serial(() => deleteEntriesNow(ids, true));
+      return { ok: true };
+    }
+    case 'library-move': {
+      const { ids, projectId } = message;
+      await serial(() => moveEntriesNow(ids, projectId));
+      return { ok: true };
+    }
+    case 'project-save': {
+      const { project } = message;
+      await serial(() => saveProjectNow(project));
+      return { ok: true };
+    }
+    case 'project-delete': {
+      const { id } = message;
+      await serial(() => deleteProjectNow(id));
       return { ok: true };
     }
     case 'keyword-alert':

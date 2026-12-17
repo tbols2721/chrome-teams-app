@@ -154,3 +154,105 @@ describe('bookmarks, notes, and alerts in the conversation', () => {
     expect(view.element.querySelector('.line.note .text')!.textContent).toBe('Mine.');
   });
 });
+
+describe('Ask Claude from a line', () => {
+  // jsdom has no layout, so no scrollIntoView.
+  Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+  function view(calls: string[]) {
+    const made = new ConversationView({
+      onMark: () => undefined,
+      onAddNote: () => undefined,
+      onDeleteNote: () => undefined,
+      onAsk: (action, line, question) => calls.push(`${action} ${line.key} ${line.speaker} "${line.quote}"${question ? ` ${question}` : ''}`),
+      onQuote: (line) => calls.push(`quote ${line.key}`),
+    });
+    document.body.append(made.element);
+    made.update(captions([['Ana Ruiz', 0, 'Revenue grew 40 percent.'], ['Sam Lee', 60_000, 'Let us check that.']]), {});
+    return made;
+  }
+  const menuButton = (root: HTMLElement, label: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>('.ask-menu button')].find((button) => button.textContent === label)!;
+
+  it('does nothing on a click while Ask Claude is off', () => {
+    const calls: string[] = [];
+    const made = view(calls);
+    made.element.querySelector<HTMLElement>('.line .time')!.click();
+    expect(made.element.querySelector('.ask-menu')).toBeNull();
+    made.element.remove();
+  });
+
+  it('opens the menu under the line from the time or the text, and asks', () => {
+    const calls: string[] = [];
+    const made = view(calls);
+    made.setAsk(true);
+    const lines = made.element.querySelectorAll<HTMLElement>('.line');
+    lines[0]!.querySelector<HTMLElement>('.time')!.click();
+    const menu = made.element.querySelector<HTMLElement>('.ask-menu')!;
+    expect(menu.hidden).toBe(false);
+    expect(menu.previousElementSibling).toBe(lines[0]);
+    expect(menu.textContent).toContain('Ana Ruiz');
+    menuButton(made.element, 'Verify this').click();
+    expect(made.element.querySelector('.ask-menu')).toBeNull();
+
+    lines[1]!.querySelector<HTMLElement>('.text')!.click();
+    menuButton(made.element, 'What are they talking about?').click();
+
+    lines[1]!.querySelector<HTMLElement>('.text')!.click();
+    const input = made.element.querySelector<HTMLInputElement>('.ask-menu input')!;
+    input.value = 'Who checks it?';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+
+    lines[0]!.querySelector<HTMLElement>('.time')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    menuButton(made.element, 'Copy quote').click();
+
+    expect(calls).toEqual([
+      'verify c0 Ana Ruiz "Revenue grew 40 percent."',
+      'explain c1 Sam Lee "Let us check that."',
+      'ask c1 Sam Lee "Let us check that." Who checks it?',
+      'quote c0',
+    ]);
+    made.element.remove();
+  });
+
+  it('asks about the selected part of a line', () => {
+    const calls: string[] = [];
+    const made = view(calls);
+    made.setAsk(true);
+    const text = made.element.querySelector<HTMLElement>('.line .text')!;
+    const range = document.createRange();
+    range.setStart(text.firstChild!, 0);
+    range.setEnd(text.firstChild!, 'Revenue grew'.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    text.click();
+    menuButton(made.element, 'Research this').click();
+    window.getSelection()!.removeAllRanges();
+    expect(calls).toEqual(['research c0 Ana Ruiz "Revenue grew"']);
+    made.element.remove();
+  });
+
+  it('shows why a question cannot go, and closes the menu when turned off', () => {
+    const made = view([]);
+    made.setAsk(true, 'Add your Claude API key in Options.');
+    made.element.querySelector<HTMLElement>('.line .time')!.click();
+    expect(made.element.querySelector('.ask-menu')!.textContent).toContain('Add your Claude API key');
+    made.setAsk(false);
+    expect(made.element.querySelector('.ask-menu')).toBeNull();
+    made.element.remove();
+  });
+
+  it('reveals a cited line, and clears a filter that hides it', () => {
+    const made = view([]);
+    const search = made.element.querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = 'check';
+    search.dispatchEvent(new Event('input'));
+    expect(made.element.querySelectorAll('.line')).toHaveLength(1);
+    expect(made.reveal('c0')).toBe(true);
+    expect(search.value).toBe('');
+    const lines = made.element.querySelectorAll('.line');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]!.classList.contains('flash')).toBe(true);
+    expect(made.reveal('missing')).toBe(false);
+    made.element.remove();
+  });
+});

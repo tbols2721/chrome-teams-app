@@ -2,6 +2,7 @@
 
 import type { Transcript } from '../core/model';
 import type { CaptionSnapshot } from '../content/captions';
+import type { Project } from '../core/library';
 
 export interface FrameState {
   /** True when a transcript panel is in the frame. */
@@ -47,6 +48,9 @@ export type WorkerRequest =
   /** Saves a meeting to the library. "ended" is true when the meeting is over. */
   | { type: 'library-save'; model: Transcript; ended?: boolean }
   | { type: 'library-delete'; ids: string[] }
+  | { type: 'library-move'; ids: string[]; projectId: string | null }
+  | { type: 'project-save'; project: Project }
+  | { type: 'project-delete'; id: string }
   /** Someone said a keyword. The worker shows a desktop notification. */
   | { type: 'keyword-alert'; keywords: string[]; speaker: string; text: string; title: string };
 

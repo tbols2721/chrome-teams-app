@@ -1,0 +1,361 @@
+// Ask Claude: the request to the Claude API and the reading of its answer.
+// Pure functions, so the tests check them with no network and no key.
+//
+// The transcript goes in as a document with one content block for each line,
+// with citations on. A cited block index is then a line, so the side panel
+// can jump to the lines that an answer used.
+
+import type Anthropic from '@anthropic-ai/sdk';
+import { speakerName, type Transcript } from './model';
+import { segmentKey, type Project } from './library';
+import { formatShort } from './time';
+import type { AiEffort, AiModel } from './settings';
+
+type CreateParams = Anthropic.Beta.Messages.MessageCreateParamsStreaming;
+type MessageParam = Anthropic.Beta.Messages.BetaMessageParam;
+type Message = Anthropic.Beta.Messages.BetaMessage;
+type TextBlockParam = Anthropic.Beta.Messages.BetaTextBlockParam;
+
+export const AI_MODEL_LABELS: Record<AiModel, string> = {
+  'claude-opus-5-5': 'Claude Opus 5.5: best answers ($4 / $20)',
+  'claude-sonnet-5-5': 'Claude Sonnet 5.5: faster ($2 / $10)',
+  'claude-haiku-5-5': 'Claude Haiku 5.5: fastest, lowest cost ($0.10 / $0.50)',
+};
+
+/**
+ * Prices in US dollars for one million tokens: input, output, cache read, cache
+ * write (5 minutes). An estimate for the user; web searches are not in it.
+ */
+const PRICES: Record<AiModel, { input: number; output: number; cacheRead: number; cacheWrite: number }> = {
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+};
+
+/** Models with the server-side fallback for a declined request. */
+const FALLBACK_MODELS: AiModel[] = ['claude-opus-5-5', 'claude-sonnet-5-5'];
+export const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+export const MAX_TOKENS = 64_000;
+export const MAX_WEB_SEARCHES = 5;
+/** "What did I miss?" covers this many minutes. */
+export const MISSED_MINUTES = 10;
+
+export const SYSTEM_PROMPT = [
+  'You help the user follow and understand a Microsoft Teams meeting.',
+  'The meeting transcript is the document in the first user message. Each block is one line: its time, its speaker, and what was said.',
+  'The lines come from live captions or a meeting transcript, so a word can be misheard. When a word seems wrong, say what was probably meant.',
+  'Base every statement about the meeting on the transcript, and cite the lines that you use.',
+  'When the transcript does not answer a question, say so plainly. Do not guess what someone said.',
+  'For facts outside the meeting, and when the user asks you to research, verify, or find sources, use web search when it is available and cite the sources. When web search is not available, answer from what you know and say that you could not check sources.',
+  'Write short answers: a few sentences or a short list. Use plain text with simple "-" lists; no tables.',
+].join('\n');
+
+// --- Quick actions and line actions --------------------------------------------
+
+export type QuickAction = 'summary' | 'actions' | 'decisions' | 'questions' | 'missed' | 'email';
+
+export const QUICK_ACTIONS: Array<{ id: QuickAction; label: string }> = [
+  { id: 'summary', label: 'Summarize' },
+  { id: 'actions', label: 'Action items' },
+  { id: 'decisions', label: 'Decisions' },
+  { id: 'questions', label: 'Open questions' },
+  { id: 'missed', label: `What did I miss? (${MISSED_MINUTES} min)` },
+  { id: 'email', label: 'Draft a follow-up email' },
+];
+
+export function quickPrompt(action: QuickAction, transcript: Transcript, now = Date.now()): string {
+  switch (action) {
+    case 'summary':
+      return 'Summarize the meeting so far: the main topics, what was decided, and what is still open.';
+    case 'actions':
+      return 'List the action items: who agreed to do what, and by when if a date was said. Cite the line of each item.';
+    case 'decisions':
+      return 'List the decisions that were made in the meeting, each with the line where it was made.';
+    case 'questions':
+      return 'List the questions that were asked and not answered, and the topics that stay open.';
+    case 'missed': {
+      const from = missedFrom(transcript, now);
+      return from === null
+        ? `Summarize the last ${MISSED_MINUTES} minutes of the meeting.`
+        : `Summarize what was said from ${formatShort(from)} (the last ${MISSED_MINUTES} minutes) to the end of the transcript. Say who said what, and mention anything that seems to need my answer.`;
+    }
+    case 'email':
+      return 'Draft a short follow-up email to the participants: a thank-you line, the decisions, the action items with owners, and the next steps. Plain text, ready to paste.';
+  }
+}
+
+/** The start of the last minutes, in milliseconds from the meeting start. Null when the lines have no times. */
+export function missedFrom(transcript: Transcript, now: number): number | null {
+  const start = transcript.meeting.start ? Date.parse(transcript.meeting.start) : Number.NaN;
+  const last = Math.max(-1, ...transcript.segments.map((segment) => segment.startMs ?? -1));
+  if (last < 0) return null;
+  // In a live meeting "now" is the end; for a finished one, the last line is.
+  const end = Number.isNaN(start) ? last : Math.min(Math.max(last, now - start), last + 60_000);
+  return Math.max(0, end - MISSED_MINUTES * 60_000);
+}
+
+export type LineAction = 'explain' | 'cite' | 'research' | 'verify' | 'ask';
+
+export const LINE_ACTIONS: Array<{ id: LineAction; label: string }> = [
+  { id: 'explain', label: 'What are they talking about?' },
+  { id: 'cite', label: 'Cite this' },
+  { id: 'research', label: 'Research this' },
+  { id: 'verify', label: 'Verify this' },
+  { id: 'ask', label: 'Ask about this...' },
+];
+
+export interface LineRef {
+  key: string;
+  /** The line, or the part of it that the user selected. */
+  quote: string;
+  speaker: string;
+  /** As the conversation shows it, for example "3:05:12 PM". */
+  time: string;
+}
+
+/** The question for a line action. "ask" gives the start of a question for the user to finish. */
+export function linePrompt(action: LineAction, line: LineRef): string {
+  const where = `"${line.quote}" (${line.speaker}, ${line.time})`;
+  switch (action) {
+    case 'explain':
+      return `What are they talking about at this point: ${where}? Use the lines around it. Explain names, terms, and references that need background.`;
+    case 'cite':
+      return `Find sources for this statement from the meeting: ${where}. Give each source with its link and say what it supports or contradicts.`;
+    case 'research':
+      return `Research this topic from the meeting: ${where}. Give a short brief: what it is, why it matters here, and the key facts, with sources.`;
+    case 'verify':
+      return `Fact-check this statement from the meeting: ${where}. Start with one word: Accurate, Inaccurate, Partly accurate, or Unclear. Then say why, with sources.`;
+    case 'ask':
+      return `About ${where}: `;
+  }
+}
+
+/** A quotation of a line for a document or an email. No network. */
+export function formatQuote(line: LineRef, transcript: Transcript): string {
+  const date = transcript.meeting.start ? `, ${transcript.meeting.start.slice(0, 10)}` : '';
+  return `"${line.quote}" - ${line.speaker}, ${line.time} (${transcript.meeting.title}${date})`;
+}
+
+// --- The request ---------------------------------------------------------------
+
+export interface ChatTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface AskInput {
+  /**
+   * The transcript from prepare(): after the aliases, with the bookmarks and
+   * notes in transcript.notes and transcript.tasks, and after the redaction.
+   */
+  transcript: Transcript;
+  project: Project | null;
+  /** The earlier turns of this chat, oldest first, then the new question last. */
+  turns: ChatTurn[];
+  model: AiModel;
+  effort: AiEffort;
+  webSearch: boolean;
+}
+
+export interface TranscriptDocument {
+  /** One line for each content block. */
+  blocks: string[];
+  /** The segment key of each block. */
+  keys: string[];
+}
+
+export function transcriptDocument(transcript: Transcript): TranscriptDocument {
+  const blocks: string[] = [];
+  const keys: string[] = [];
+  for (const segment of transcript.segments) {
+    const time = segment.startMs === null ? 'before the start' : formatShort(segment.startMs);
+    blocks.push(`[${time}] ${speakerName(transcript, segment.speaker)}: ${segment.text}`);
+    keys.push(segmentKey(segment));
+  }
+  return { blocks, keys };
+}
+
+function aboutMeeting(transcript: Transcript): string {
+  const parts = [`Meeting: ${transcript.meeting.title}`];
+  if (transcript.meeting.start) parts.push(`Started: ${transcript.meeting.start}`);
+  parts.push(`Lines: ${transcript.segments.length}`);
+  if (transcript.capture.method === 'captions') parts.push('Source: live captions recorded in the browser');
+  return parts.join('\n');
+}
+
+function notesText(transcript: Transcript): string {
+  const parts: string[] = [];
+  if (transcript.notes.length > 0) parts.push(`Notes and bookmarks:\n${transcript.notes.map((line) => `- ${line}`).join('\n')}`);
+  if (transcript.tasks.length > 0) parts.push(`Action items marked by the user:\n${transcript.tasks.map((line) => `- ${line}`).join('\n')}`);
+  return parts.join('\n\n');
+}
+
+/**
+ * The request. The order keeps the cache: the fixed system prompt, the
+ * project, then the transcript (it only grows during a meeting), then the chat.
+ */
+export function buildRequest(input: AskInput): CreateParams {
+  const { transcript, project, turns, model, effort, webSearch } = input;
+  const document = transcriptDocument(transcript);
+  const system: TextBlockParam[] = [{ type: 'text', text: SYSTEM_PROMPT }];
+  if (project) {
+    const context = project.context.trim();
+    system.push({ type: 'text', text: `Project: ${project.name}${context ? `\nBackground from the user:\n${context}` : ''}` });
+  }
+
+  const first = turns[0];
+  if (!first || first.role !== 'user' || turns[turns.length - 1]?.role !== 'user') {
+    throw new Error('A chat starts and ends with a question.');
+  }
+  const notes = notesText(transcript);
+  const intro = [aboutMeeting(transcript), notes].filter((part) => part).join('\n\n');
+  const messages: MessageParam[] = [
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'document',
+          title: transcript.meeting.title,
+          context: intro,
+          citations: { enabled: true },
+          // An empty meeting still needs one block.
+          source: {
+            type: 'content',
+            content: (document.blocks.length > 0 ? document.blocks : ['(No lines yet.)']).map((text) => ({ type: 'text' as const, text })),
+          },
+          cache_control: { type: 'ephemeral' },
+        },
+        { type: 'text', text: first.text },
+      ],
+    },
+    ...turns.slice(1).map((turn): MessageParam => ({ role: turn.role, content: turn.text })),
+  ];
+
+  const params: CreateParams = {
+    model,
+    max_tokens: MAX_TOKENS,
+    stream: true,
+    system,
+    messages,
+    output_config: { effort },
+  };
+  if (webSearch) params.tools = [{ type: 'web_search_20260318', name: 'web_search', max_uses: MAX_WEB_SEARCHES }];
+  if (FALLBACK_MODELS.includes(model)) {
+    params.betas = [FALLBACK_BETA];
+    params.fallbacks = 'default';
+  }
+  return params;
+}
+
+// --- The answer ----------------------------------------------------------------
+
+export type Source =
+  | { kind: 'line'; key: string; label: string; quote: string }
+  | { kind: 'web'; url: string; title: string; quote: string };
+
+export interface AnswerPart {
+  text: string;
+  /** The sources of this part of the text. */
+  sources: Source[];
+}
+
+export interface Answer {
+  parts: AnswerPart[];
+  /** The line keys that the answer cites, in order, no repeats. */
+  citedKeys: string[];
+  stopReason: string | null;
+  webSearches: number;
+  /** Estimated cost in US dollars. */
+  cost: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  /** The model that wrote the answer; a different one when the fallback ran. */
+  model: string;
+}
+
+function safeUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the text and the citations of an answer. Line citations become line keys. */
+export function readAnswer(message: Message, document: TranscriptDocument, model: AiModel, transcript: Transcript): Answer {
+  const parts: AnswerPart[] = [];
+  const cited: string[] = [];
+  for (const block of message.content) {
+    if (block.type !== 'text') continue;
+    const sources: Source[] = [];
+    for (const citation of block.citations ?? []) {
+      if (citation.type === 'content_block_location') {
+        for (let index = citation.start_block_index; index < citation.end_block_index; index += 1) {
+          const key = document.keys[index];
+          if (!key || sources.some((source) => source.kind === 'line' && source.key === key)) continue;
+          const segment = transcript.segments[index];
+          const label = segment
+            ? `${segment.startMs === null ? '' : `${formatShort(segment.startMs)} `}${speakerName(transcript, segment.speaker)}`
+            : 'line';
+          sources.push({ kind: 'line', key, label, quote: document.blocks[index] ?? citation.cited_text });
+          if (!cited.includes(key)) cited.push(key);
+        }
+      } else if (citation.type === 'web_search_result_location') {
+        const url = safeUrl(citation.url);
+        if (url && !sources.some((source) => source.kind === 'web' && source.url === url)) {
+          sources.push({ kind: 'web', url, title: citation.title || new URL(url).hostname, quote: citation.cited_text });
+        }
+      }
+    }
+    // Citations split one paragraph into many blocks: join the plain ones.
+    const last = parts[parts.length - 1];
+    if (last && last.sources.length === 0 && sources.length === 0) last.text += block.text;
+    else parts.push({ text: block.text, sources });
+  }
+
+  const usage = message.usage;
+  const input = usage.input_tokens ?? 0;
+  const output = usage.output_tokens ?? 0;
+  const cacheRead = usage.cache_read_input_tokens ?? 0;
+  const cacheWrite = usage.cache_creation_input_tokens ?? 0;
+  // Haiku costs 5 times more for a prompt over 100K tokens.
+  const scale = model === 'claude-haiku-5-5' && input + cacheRead + cacheWrite > 100_000 ? 5 : 1;
+  const base = PRICES[model];
+  const price = { input: base.input * scale, output: base.output * scale, cacheRead: base.cacheRead * scale, cacheWrite: base.cacheWrite * scale };
+  const cost = (input * price.input + output * price.output + cacheRead * price.cacheRead + cacheWrite * price.cacheWrite) / 1_000_000;
+  return {
+    parts,
+    citedKeys: cited,
+    stopReason: message.stop_reason ?? null,
+    webSearches: usage.server_tool_use?.web_search_requests ?? 0,
+    cost,
+    inputTokens: input + cacheRead + cacheWrite,
+    outputTokens: output,
+    cachedTokens: cacheRead,
+    model: message.model,
+  };
+}
+
+/** The plain text of an answer, for the next turn and for Copy. */
+export function answerText(answer: Answer): string {
+  return answer.parts.map((part) => part.text).join('').trim();
+}
+
+/** A short note when an answer did not end normally. Null when it did. */
+export function stopNote(stopReason: string | null): string | null {
+  switch (stopReason) {
+    case 'refusal':
+      return 'Claude declined to answer this question.';
+    case 'max_tokens':
+      return 'The answer reached its length limit and stops early.';
+    default:
+      return null;
+  }
+}
+
+export function formatCost(dollars: number): string {
+  if (dollars < 0.01) return 'less than $0.01';
+  return `about $${dollars.toFixed(2)}`;
+}
