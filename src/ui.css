@@ -204,3 +204,9 @@ details.notes-section { margin: 6px 0; }
 .meeting-notes ul { margin: 2px 0; padding-left: 18px; }
 .meeting-notes p { margin: 2px 0; }
 .notes-section textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
+
+/* Search across saved meetings. */
+.search-results .search-result { display: flex; flex-direction: column; gap: 4px; }
+.search-results .hit { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.search-results .hit:hover, .search-results .hit:focus-visible { border-color: var(--accent); }
+.search-results mark { background: var(--warn-paper); color: inherit; border-radius: 2px; padding: 0 1px; }

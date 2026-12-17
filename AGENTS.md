@@ -28,7 +28,9 @@ src/
                 library (ids, projects, retention), ai (Claude request and answer),
                 ai-openai (OpenAI request and answer), models + models.json (providers,
                 model list), model-filter (shared with scripts/update-models.ts),
-                participants (roster and attendance entries, merge, export lines).
+                participants (roster and attendance entries, merge, export lines),
+                questions (quick questions), notes (meeting notes templates and
+                parsing), search (search across saved meetings), screenshots.
                 No DOM, no chrome.* APIs. Most unit tests are here.
   content/      content script (IIFE, isolated world, all frames): adapters/ (custom,
                 Stream selectors, heuristic), capture.ts (scroll capture), captions.ts

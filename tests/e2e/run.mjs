@@ -462,6 +462,19 @@ try {
   // Closing the tab saved again. The meeting stays marked as ended.
   assert.equal((await local('library:index'))[0].ended, true);
   assert.ok(!(await libraryPanel.locator('.library .saved').innerText()).includes('recording'));
+  // Search all saved meetings: a phrase finds one line; its result opens the meeting at that line.
+  await libraryPanel.getByLabel('Search all saved meetings').fill('nothing like this');
+  await libraryPanel.getByText('Nothing found in 1 saved meeting.').waitFor();
+  await libraryPanel.getByLabel('Search all saved meetings').fill('"line 27,"');
+  await libraryPanel.getByText('1 match in 1 meeting.').waitFor();
+  assert.equal(await libraryPanel.locator('.search-results mark').innerText(), 'line 27,');
+  assert.ok(await libraryPanel.locator('.library').isHidden(), 'the list gives way to the results');
+  await libraryPanel.locator('.search-results .hit').click();
+  await libraryPanel.getByText('A saved meeting.').waitFor();
+  await libraryPanel.locator('.conversation .line.flash', { hasText: 'Caption line 27,' }).waitFor();
+  await libraryPanel.getByLabel('Search all saved meetings').fill('');
+  await libraryPanel.locator('.library .saved').waitFor();
+  step('the search across saved meetings finds a phrase, marks it, and opens the meeting at its line');
   await libraryPanel.locator('.library .saved').getByRole('button', { name: 'Open' }).click();
   await libraryPanel.getByText('A saved meeting.').waitFor();
   assert.equal(await libraryPanel.locator('.conversation .line:not(.note)').count(), 30);

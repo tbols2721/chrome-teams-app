@@ -1,6 +1,7 @@
 // The side panel: the conversation, Ask AI, saved meetings and projects,
 // preview, filters, speaker aliases, export, file import, diagnostics.
 
+import { markedParts, MAX_MEETINGS, searchLibrary, type SearchHit, type SearchSource } from '../core/search';
 import { MAX_MEETING_NOTES, NOTES_TEMPLATES, notesBlocks, notesPlainText, notesPrompt, notesTemplate } from '../core/notes';
 import { quickQuestions } from '../core/questions';
 import { EXPORTERS, getExporter, type FormatId } from '../core/exporters';
@@ -37,6 +38,7 @@ import { PROVIDERS } from '../core/models';
 import { listParticipants, participantLine } from '../core/participants';
 import {
   annotationsKey,
+  libraryItemKey,
   entriesOf,
   PROJECTS_KEY,
   type Project,
@@ -284,11 +286,19 @@ const savedBanner = el('div', { class: 'box saved-banner', hidden: true });
 const saveLibraryButton = el('button', { text: 'Save to library', hidden: true, title: 'Keep this transcript in Saved meetings on this computer' });
 const libraryList = el('div', { class: 'stack library' });
 const libraryNote = el('p', { class: 'quiet small' });
+const librarySearch = el('input', {
+  type: 'search',
+  placeholder: 'Search all saved meetings',
+  attrs: { 'aria-label': 'Search all saved meetings', title: 'Words that must all be in a line (or in its speaker name), or "a phrase in quotes". On this computer only.' },
+});
+const searchResults = el('div', { class: 'stack search-results', hidden: true, attrs: { 'aria-live': 'polite' } });
 const librarySection = el('details', {}, [
   el('summary', { text: 'Saved meetings' }),
   libraryNote,
   el('label', { class: 'stack small' }, ['New meetings go to', activeProjectSelect]),
   el('label', { class: 'stack small' }, ['Show', projectFilter]),
+  librarySearch,
+  searchResults,
   libraryList,
 ]);
 const liveMark = el('span', { class: 'live', text: '● Live', hidden: true, title: 'New caption lines arrive as people speak' });
@@ -638,6 +648,8 @@ async function renderLibrary(): Promise<void> {
   const summary = librarySection.querySelector('summary');
   if (summary) summary.textContent = entries.length > 0 ? `Saved meetings (${entries.length})` : 'Saved meetings';
   const shown = entriesOf(entries, libraryFilter);
+  librarySearch.hidden = entries.length === 0;
+  if (librarySearch.value.trim()) void runLibrarySearch();
   if (shown.length === 0) {
     libraryList.append(el('p', { class: 'quiet small', text: entries.length === 0 ? 'No saved meetings.' : 'No saved meetings in this project.' }));
     if (entries.length === 0) return;
@@ -679,6 +691,98 @@ async function moveToProject(ids: string[], projectId: string | null): Promise<v
   const name = projectName(projectId);
   setStatus(name ? `Moved to the project ${name}.` : 'Moved out of its project.', 'good');
 }
+
+// --- Search all saved meetings ------------------------------------------------------
+
+/** The saved transcripts and notes that the search read, by id, until the meeting is saved again. */
+const searchCache = new Map<string, { savedAt: number; source: SearchSource }>();
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+let searchToken = 0;
+
+async function searchSources(entries: LibraryEntry[]): Promise<SearchSource[]> {
+  // A deleted meeting leaves the cache, so its text does not stay in memory.
+  const kept = new Set(libraryIndex.map((entry) => entry.id));
+  for (const id of searchCache.keys()) if (!kept.has(id)) searchCache.delete(id);
+  const missing = entries.filter((entry) => searchCache.get(entry.id)?.savedAt !== entry.savedAt);
+  if (missing.length > 0) {
+    const stored = await chrome.storage.local.get(missing.flatMap((entry) => [libraryItemKey(entry.id), annotationsKey(entry.id)]));
+    for (const entry of missing) {
+      const item: unknown = stored[libraryItemKey(entry.id)];
+      if (!isTranscript(item)) continue;
+      const notes = sanitizeAnnotations(stored[annotationsKey(entry.id)]);
+      searchCache.set(entry.id, { savedAt: entry.savedAt, source: { entry, transcript: item, annotations: notes } });
+    }
+  }
+  return entries.flatMap((entry) => {
+    const cached = searchCache.get(entry.id);
+    return cached ? [{ ...cached.source, entry }] : [];
+  });
+}
+
+async function runLibrarySearch(): Promise<void> {
+  const query = librarySearch.value.trim();
+  const token = ++searchToken;
+  libraryList.hidden = query.length > 0;
+  if (!query) {
+    searchResults.hidden = true;
+    clear(searchResults);
+    return;
+  }
+  const shown = entriesOf(libraryIndex, libraryFilter);
+  const results = searchLibrary(await searchSources(shown), query);
+  if (token !== searchToken) return;
+  clear(searchResults);
+  searchResults.hidden = false;
+  const total = results.reduce((sum, result) => sum + result.total, 0);
+  searchResults.append(
+    el('p', {
+      class: 'quiet small',
+      text:
+        results.length === 0
+          ? `Nothing found in ${shown.length} saved ${shown.length === 1 ? 'meeting' : 'meetings'}.`
+          : `${total} ${total === 1 ? 'match' : 'matches'} in ${results.length} ${results.length === 1 ? 'meeting' : 'meetings'}${results.length >= MAX_MEETINGS ? ' (the first 50)' : ''}.`,
+    }),
+  );
+  for (const result of results) {
+    const hits = result.hits.map((hit) => {
+      const where = hit.kind === 'meeting-notes' ? 'Meeting notes' : hit.kind === 'note' ? 'Your note' : hit.speaker ?? '';
+      const time = hit.startMs === null ? '' : `${formatShort(hit.startMs)} `;
+      const text = el(
+        'span',
+        {},
+        markedParts(hit.text, hit.ranges).map((part) => (part.mark ? el('mark', { text: part.text }) : part.text)),
+      );
+      return el(
+        'button',
+        { class: 'hit', title: 'Open the meeting at this place', on: { click: () => void openSearchHit(result.entry, hit) } },
+        [el('span', { class: 'quiet small', text: `${time}${where}` }), text],
+      );
+    });
+    const more = result.total > result.hits.length ? [el('p', { class: 'quiet small', text: `${result.total - result.hits.length} more in this meeting.` })] : [];
+    searchResults.append(
+      el('div', { class: 'saved search-result' }, [
+        el('div', { class: 'saved-text' }, [el('strong', { text: result.entry.title }), el('div', { class: 'quiet small', text: entryLabel(result.entry) })]),
+        ...hits,
+        ...more,
+      ]),
+    );
+  }
+}
+
+async function openSearchHit(entry: LibraryEntry, hit: SearchHit): Promise<void> {
+  await openSaved(entry);
+  if (hit.kind === 'meeting-notes') {
+    notesSection.open = true;
+    notesSection.scrollIntoView({ block: 'start' });
+  } else if (hit.key && !conversation.reveal(hit.key)) {
+    setStatus('That line is not in this meeting any more.', 'error');
+  }
+}
+
+librarySearch.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => void runLibrarySearch(), 250);
+});
 
 async function openSaved(entry: LibraryEntry): Promise<void> {
   const item = await loadItem(entry.id);

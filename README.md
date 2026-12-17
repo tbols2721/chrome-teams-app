@@ -54,7 +54,7 @@ Version 0.5.0. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 203 tests pass. |
+| Unit and DOM tests | 208 tests pass. |
 | Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export, live captions, the participant list, screenshots of a shared screen, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
 | Meeting start and end detection, **Turn on captions**, desktop alerts | Pass in the mock meeting only. Not yet tested in a live meeting. If the extension cannot find the Teams call controls, it treats 2 minutes with no captions as the end of the meeting, and the captions-off warning does not show. |
@@ -575,6 +575,21 @@ Automatic saving is on by default. It is off when:
 | Delete many | **Delete all saved meetings** (or **Delete the meetings shown** when a project filter is on), then select again. |
 | Keep an imported file, or an incomplete recap capture | Select **Save to library** next to **Download**. (A complete recap capture is saved by itself.) |
 | Move a meeting to a project | The project menu of the meeting. See [Projects](#projects). |
+
+### Search all saved meetings
+
+Type in **Search all saved meetings** at the top of the list. The search runs on this computer
+only: nothing is sent anywhere, and it works without Ask AI.
+
+- A line matches when it has all your words, in its text or in its speaker's name. So
+  `Sam budget` finds what Sam said about the budget.
+- Put a phrase in quotes to find it as a whole: `"send the budget"`.
+- The search covers the lines, your notes, and the [meeting notes](#meeting-notes) of Ask AI.
+  Upper and lower case do not matter.
+- The results show each meeting with its first five matches, the matching words marked.
+  Select a match to open the meeting at that line (or at its meeting notes).
+- With a project selected in **Show**, the search covers that project only.
+- There is no date filter: the results are in the order of the list, newest first.
 
 A meeting that is still being recorded shows "recording". If you delete it while the tab still
 records, the extension does not save it again in this browser session.
