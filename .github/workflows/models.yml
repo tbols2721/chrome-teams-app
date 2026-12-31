@@ -73,7 +73,7 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add src/core/models.json src/manifest.json package.json package-lock.json README.md dist/
+          git add src/core/models.json src/manifest.json package.json package-lock.json README.md dist/ manifest.json
           git commit -m 'Update the built-in model list' -m 'From the models endpoints of Anthropic and OpenAI (scheduled workflow).'
           git push origin HEAD:main
 

@@ -1,6 +1,6 @@
 // Builds the extension into dist/. Usage: node build.mjs [--watch]
 import { build, context } from 'esbuild';
-import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 
 const watch = process.argv.includes('--watch');
 const outdir = 'dist';
@@ -76,6 +76,28 @@ await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
 await mkdir(`${outdir}/licenses`, { recursive: true });
 for (const [from, to] of statics) await cp(from, `${outdir}/${to}`, { recursive: true });
+
+// Chrome also accepts the repository root with only this generated manifest.
+// All runtime files remain in dist/, where the ZIP and older installs use them.
+const manifest = JSON.parse(await readFile(`${outdir}/manifest.json`, 'utf8'));
+const atDist = (file) => `${outdir}/${file}`;
+const iconPaths = (icons) => Object.fromEntries(Object.entries(icons).map(([size, file]) => [size, atDist(file)]));
+manifest.icons = iconPaths(manifest.icons);
+manifest.action.default_icon = iconPaths(manifest.action.default_icon);
+manifest.action.default_popup = atDist(manifest.action.default_popup);
+manifest.background.service_worker = atDist(manifest.background.service_worker);
+manifest.side_panel.default_path = atDist(manifest.side_panel.default_path);
+manifest.options_ui.page = atDist(manifest.options_ui.page);
+manifest.storage.managed_schema = atDist(manifest.storage.managed_schema);
+for (const script of manifest.content_scripts) {
+  script.js = script.js.map(atDist);
+  if (script.css) script.css = script.css.map(atDist);
+}
+// No web-accessible resources are declared. If added, project paths explicitly.
+if (manifest.web_accessible_resources) {
+  for (const entry of manifest.web_accessible_resources) entry.resources = entry.resources.map(atDist);
+}
+await writeFile('manifest.json', JSON.stringify(manifest, null, 2) + '\n');
 
 if (watch) {
   for (const options of [scripts, pages]) await (await context(options)).watch();

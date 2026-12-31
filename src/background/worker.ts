@@ -36,6 +36,14 @@ const STATIC_HOSTS = ['https://teams.microsoft.com/*', 'https://teams.cloud.micr
 const CONTENT_SCRIPT_ID = 'recap-export-content-optional';
 const OBSERVER_SCRIPT_ID = 'recap-export-observer';
 
+// The root manifest points into dist/. The packaged manifest points at the
+// same runtime files from inside dist/. The active worker path gives their prefix.
+function runtimeFile(file: string): string {
+  const background = chrome.runtime.getManifest().background;
+  const worker = background && 'service_worker' in background ? background.service_worker : '';
+  return worker.startsWith('dist/') ? `dist/${file}` : file;
+}
+
 type FrameMap = Record<string, FrameState>;
 
 const framesKey = (tabId: number): string => `frames:${tabId}`;
@@ -337,7 +345,7 @@ async function notifyKeyword(
   try {
     await chrome.notifications.create(`kw|${tabId}|${windowId ?? -1}|${now}`, {
       type: 'basic',
-      iconUrl: chrome.runtime.getURL('icons/128.png'),
+      iconUrl: chrome.runtime.getURL(runtimeFile('icons/128.png')),
       title: `"${alert.keywords.join('", "')}" in ${alert.title || 'the meeting'}`,
       message: `${alert.speaker}: ${text}`,
       priority: 2,
@@ -401,7 +409,7 @@ async function syncScriptsNow(): Promise<void> {
   if (optionalHosts.length > 0) {
     scripts.push({
       id: CONTENT_SCRIPT_ID,
-      js: ['content/main.js'],
+      js: [runtimeFile('content/main.js')],
       matches: optionalHosts,
       allFrames: true,
       runAt: 'document_idle',
@@ -410,7 +418,7 @@ async function syncScriptsNow(): Promise<void> {
   if (networkCaptureOn(settings, policy)) {
     scripts.push({
       id: OBSERVER_SCRIPT_ID,
-      js: ['injected/observer.js'],
+      js: [runtimeFile('injected/observer.js')],
       matches: [...STATIC_HOSTS, ...optionalHosts],
       allFrames: true,
       runAt: 'document_start',
@@ -438,7 +446,7 @@ async function injectIntoOpenTabs(): Promise<void> {
   for (const tab of tabs) {
     if (tab.id === undefined || tab.discarded) continue;
     await chrome.scripting
-      .executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['content/main.js'] })
+      .executeScript({ target: { tabId: tab.id, allFrames: true }, files: [runtimeFile('content/main.js')] })
       .catch(() => undefined);
   }
 }

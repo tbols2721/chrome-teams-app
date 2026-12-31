@@ -27,6 +27,7 @@ npm test
 npm run build
 if [[ "${run_e2e}" == true ]]; then
   npm run e2e
+  RECAP_EXTENSION_DIR="$PWD" npm run e2e
   npm run perf
 fi
 

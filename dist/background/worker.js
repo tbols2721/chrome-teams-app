@@ -39,6 +39,11 @@ import "../chunks/chunk-NZLE2WMY.js";
 var STATIC_HOSTS = ["https://teams.microsoft.com/*", "https://teams.cloud.microsoft/*"];
 var CONTENT_SCRIPT_ID = "recap-export-content-optional";
 var OBSERVER_SCRIPT_ID = "recap-export-observer";
+function runtimeFile(file) {
+  const background = chrome.runtime.getManifest().background;
+  const worker = background && "service_worker" in background ? background.service_worker : "";
+  return worker.startsWith("dist/") ? `dist/${file}` : file;
+}
 var framesKey = (tabId) => `frames:${tabId}`;
 var modelKey = (tabId) => `model:${tabId}`;
 var modelRevKey = (tabId) => `modelRev:${tabId}`;
@@ -277,7 +282,7 @@ async function notifyKeyword(tabId, windowId, alert) {
   try {
     await chrome.notifications.create(`kw|${tabId}|${windowId ?? -1}|${now}`, {
       type: "basic",
-      iconUrl: chrome.runtime.getURL("icons/128.png"),
+      iconUrl: chrome.runtime.getURL(runtimeFile("icons/128.png")),
       title: `"${alert.keywords.join('", "')}" in ${alert.title || "the meeting"}`,
       message: `${alert.speaker}: ${text}`,
       priority: 2
@@ -326,7 +331,7 @@ async function syncScriptsNow() {
   if (optionalHosts.length > 0) {
     scripts.push({
       id: CONTENT_SCRIPT_ID,
-      js: ["content/main.js"],
+      js: [runtimeFile("content/main.js")],
       matches: optionalHosts,
       allFrames: true,
       runAt: "document_idle"
@@ -335,7 +340,7 @@ async function syncScriptsNow() {
   if (networkCaptureOn(settings, policy)) {
     scripts.push({
       id: OBSERVER_SCRIPT_ID,
-      js: ["injected/observer.js"],
+      js: [runtimeFile("injected/observer.js")],
       matches: [...STATIC_HOSTS, ...optionalHosts],
       allFrames: true,
       runAt: "document_start",
@@ -354,7 +359,7 @@ async function injectIntoOpenTabs() {
   const tabs = await chrome.tabs.query({ url: hosts });
   for (const tab of tabs) {
     if (tab.id === void 0 || tab.discarded) continue;
-    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content/main.js"] }).catch(() => void 0);
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: [runtimeFile("content/main.js")] }).catch(() => void 0);
   }
 }
 chrome.runtime.onInstalled.addListener(() => void injectIntoOpenTabs().catch(() => void 0));

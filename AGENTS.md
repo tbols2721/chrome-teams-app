@@ -82,7 +82,7 @@ Get a Chrome for the browser test with `npx playwright-core install chromium`; i
 `node -p "require('playwright-core').chromium.executablePath()"`. On a machine with no display,
 run the browser test with `xvfb-run -a`.
 
-Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by hand.
+Load the repository root (or keep an existing `dist/` install) with **Load unpacked** on `chrome://extensions`.
 
 ## Rules
 
@@ -204,11 +204,11 @@ Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by 
 
 ## CI and releases
 
-`.github/workflows/build.yml` verifies both source and checked-in `dist/` on PRs
+`.github/workflows/build.yml` verifies both source and checked-in `dist/` and root manifest on PRs
 and main. A successful main build automatically publishes the exact tested ZIP
 and checksum for the new version. Runtime changes require a new version in
 package.json, package-lock.json and src/manifest.json. Run npm run build and
-commit the generated dist/ with the sources. Do not commit release/ or overwrite
+commit the generated dist/ and root manifest.json with the sources. Do not commit release/ or overwrite
 published tags/assets. Update the README status line with each release. The weekly
 model workflow may update main; pull before working. Documentation-only changes can reuse a version when
 the ZIP is identical. Do not publish releases by hand.

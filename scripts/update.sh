@@ -51,11 +51,11 @@ elif [[ "${before_version}" == "${after_version}" ]]; then
 else
   echo "Recap Export ${before_version} -> ${after_version} is ready in:"
 fi
-echo "  ${root}/dist"
+echo "  ${root} (or existing ${root}/dist installation)"
 echo
 echo "Now, in Chrome:"
 echo "  1. Open chrome://extensions and select the reload arrow on the Recap Export card."
-echo "     Its Details > Source must be the folder above. If it is another folder, that"
+echo "     Its Details > Source must be one of the paths above. If it is another folder, that"
 echo "     is the copy Chrome uses: update that one instead. Loading this folder as a"
 echo "     new extension starts with empty settings and no saved meetings."
 echo "  2. Load your Teams tabs again, so that they get the new version."
