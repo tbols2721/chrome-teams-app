@@ -37,7 +37,8 @@ export function renderVtt(transcript: Transcript): string {
   const title = transcript.meeting.title.replace(/-->/g, '->').replace(/\r?\n/g, ' ');
   const parts: string[] = ['WEBVTT', '', `NOTE ${title}`, ''];
   toCues(transcript).forEach((cue, index) => {
-    const voice = cue.speaker.replace(/[<>&\r\n]/g, ' ').trim();
+    // Voice annotations allow character references, just like cue text.
+    const voice = escapeVtt(cue.speaker.replace(/[\r\n]+/g, ' ').trim());
     parts.push(
       String(index + 1),
       `${formatTimecode(cue.startMs, '.')} --> ${formatTimecode(cue.endMs, '.')}`,

@@ -15,8 +15,9 @@ export async function loadSettings(): Promise<Settings> {
   return sanitizeSettings(stored[SETTINGS_KEY]);
 }
 
-export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
-  const next = sanitizeSettings({ ...(await loadSettings()), ...patch });
+export async function saveSettings(patch: Partial<Settings> | ((current: Settings) => Partial<Settings>)): Promise<Settings> {
+  const current = await loadSettings();
+  const next = sanitizeSettings({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) });
   await chrome.storage.local.set({ [SETTINGS_KEY]: next });
   return next;
 }

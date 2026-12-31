@@ -15,13 +15,13 @@ import { copyText, downloadRendered } from '../shared/actions';
 import { clear, el } from '../shared/dom';
 import { send, type CaptureResponse } from '../shared/messages';
 import { imageFormat, withShotImages } from '../shared/screenshots';
-import { saveSettings } from '../shared/store';
+import { loadPolicy, loadSettings } from '../shared/store';
 import { currentAnnotations } from './annotations';
 import { setBusy } from './capture';
 import { adoptFresh } from './source';
 import { on, state } from './state';
 import { check, setStatus } from './ui';
-import { onRender, persist, scheduleRender } from './view';
+import { onRender, persist, scheduleRender, settingsSaved } from './view';
 
 /** The preview shows at most this much text; the export has all of it. */
 const PREVIEW_LIMIT = 150_000;
@@ -144,11 +144,13 @@ function renderSpeakers(): void {
       attrs: { 'aria-label': `New name for ${entry.name}` },
       on: {
         change: () => {
-          const aliases = { ...state.settings.aliases };
           const value = alias.value.trim();
-          if (value) aliases[entry.name] = value;
-          else delete aliases[entry.name];
-          void persist({ aliases });
+          void persist((settings) => {
+            const aliases = { ...settings.aliases };
+            if (value) aliases[entry.name] = value;
+            else delete aliases[entry.name];
+            return { aliases };
+          });
         },
       },
     });
@@ -240,7 +242,7 @@ function confirmNotice(): Promise<boolean> {
     clear(notice);
     const done = (accepted: boolean): void => {
       notice.hidden = true;
-      if (accepted) void saveSettings({ noticeAccepted: true }).then((next) => (state.settings = next));
+      if (accepted) void persist({ noticeAccepted: true });
       resolve(accepted);
     };
     notice.append(
@@ -277,8 +279,28 @@ async function refreshForExport(): Promise<void> {
 
 async function runExport(action: 'copy' | 'download'): Promise<void> {
   if (!state.model || !format || state.policy.exportDisabled) return;
+  if (!(await settingsSaved())) {
+    setStatus('A setting could not be saved. Reload the side panel and check the privacy settings before exporting.', 'error');
+    return;
+  }
   if (!(await confirmNotice())) return;
   await refreshForExport();
+  if (!(await settingsSaved())) {
+    setStatus('A setting could not be saved. Reload the side panel and check the privacy settings before exporting.', 'error');
+    return;
+  }
+  // The panel's storage-change event can still be waiting for a redraw. Read
+  // the persisted settings and policy before preparing the actual file.
+  try {
+    [state.settings, state.policy] = await Promise.all([loadSettings(), loadPolicy()]);
+  } catch {
+    setStatus('Could not read the settings. Check the privacy settings and try again.', 'error');
+    return;
+  }
+  if (state.policy.exportDisabled) return;
+  // The preview render is deliberately delayed. Do not reuse its old format
+  // or privacy settings when the user exports immediately after an edit.
+  current = null;
   const now = renderedNow();
   if (!now) return;
   const { rendered, prepared } = now;

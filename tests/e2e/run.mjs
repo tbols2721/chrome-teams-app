@@ -324,8 +324,8 @@ try {
   const vtt = path.join(shots, 'sample.vtt');
   writeFileSync(
     vtt,
-    'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v Avery Stone>Mail avery@example.com about the plan.</v>\n\n' +
-      '00:00:04.000 --> 00:00:06.000\n<v Blake Rivers>The second line.</v>\n',
+    'WEBVTT\n\n00:00:01.125 --> 00:00:03.875\n<v Avery Stone>Mail avery@example.com about the plan.</v>\n\n' +
+      '00:00:04.250 --> 00:00:06.500\n<v Blake Rivers>The second line.</v>\n',
   );
   const panel = await context.newPage();
   watch(panel);
@@ -353,6 +353,62 @@ try {
   assert.ok(documentXml.includes('Reviewer') && documentXml.includes('[REDACTED]') && !documentXml.includes('example.com'));
   execFileSync('python3', ['-c', 'import sys, xml.dom.minidom as m, zipfile as z; [m.parseString(z.ZipFile(sys.argv[1]).read(n)) for n in z.ZipFile(sys.argv[1]).namelist()]', docxPath]);
   step(`the side panel saves ${docx.suggestedFilename()}, a valid ZIP with well-formed XML`);
+
+  // Export and reimport the same synthetic transcript through the actual UI.
+  // Voice annotations allow entities; the label must not become markup or be truncated.
+  const specialAlias = 'Alias & <Lab>';
+  const aliasInput = panel.getByLabel('New name for Blake Rivers');
+  // Leave an unredacted preview cached, then change all controls and export
+  // without waiting for the preview render or the settings write.
+  await panel.getByLabel('Remove email addresses').uncheck();
+  await poll(() => local('settings'), (value) => value?.redactEmail === false, 'redaction is disabled for the synthetic input');
+  await aliasInput.fill(specialAlias);
+  await aliasInput.blur();
+  await panel.getByLabel('Export format').selectOption('vtt');
+  await panel.getByLabel('Remove email addresses').check();
+  const exportVtt = async (target, filename) => {
+    const [file] = await Promise.all([target.waitForEvent('download'), target.getByRole('button', { name: 'Download' }).click()]);
+    assert.match(file.suggestedFilename(), /\.vtt$/);
+    const destination = path.join(shots, filename);
+    await file.saveAs(destination);
+    return { destination, text: readFileSync(destination, 'utf8') };
+  };
+  const cues = (text) => text.split('\n').filter((line) => line.includes(' --> ') || line.startsWith('<v '));
+  const expectedCues = [
+    '00:00:01.125 --> 00:00:03.875',
+    '<v Avery Stone>Mail [REDACTED] about the plan.</v>',
+    '00:00:04.250 --> 00:00:06.500',
+    '<v Alias &amp; &lt;Lab&gt;>The second line.</v>',
+  ];
+  const escaped = await exportVtt(panel, 'special-alias.vtt');
+  assert.deepEqual(cues(escaped.text), expectedCues);
+  assert.ok(!escaped.text.includes('avery@example.com') && !escaped.text.includes('Blake Rivers'));
+  const roundtrip = await context.newPage();
+  watch(roundtrip);
+  await roundtrip.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await roundtrip.locator('input[type=file]').setInputFiles(escaped.destination);
+  await roundtrip.getByText('Imported 2 lines from special-alias.vtt.', { exact: true }).waitFor();
+  await roundtrip.getByLabel(`New name for ${specialAlias}`, { exact: true }).waitFor();
+  await poll(() => roundtrip.locator('.conversation .line').count(), (count) => count === 2, 'the reimported conversation is visible');
+  assert.equal(await roundtrip.locator('.speakers tbody tr').last().locator('td').nth(1).textContent(), specialAlias);
+  assert.equal(await roundtrip.locator('.speakers lab, .conversation lab').count(), 0, 'the alias is rendered as text, not markup');
+  assert.equal(await roundtrip.locator('.conversation .line').count(), 2);
+  assert.ok((await roundtrip.locator('.conversation .line').last().textContent()).includes(specialAlias));
+  await roundtrip.getByLabel('Export format').selectOption('vtt');
+  const reexported = await exportVtt(roundtrip, 'special-alias-roundtrip.vtt');
+  assert.deepEqual(cues(reexported.text), expectedCues, 'reimport preserves both timestamps, exact label and redacted text');
+  assert.ok(!reexported.text.includes('avery@example.com') && !reexported.text.includes('Blake Rivers'));
+  assert.equal(claudeRequests.length, 0);
+  assert.equal(openaiRequests.length, 0);
+  await roundtrip.close();
+  // Restore the alias that the existing live-caption checks use.
+  await aliasInput.fill('Reviewer');
+  await aliasInput.blur();
+  await poll(() => local('settings'), (value) => value?.aliases?.['Blake Rivers'] === 'Reviewer', 'the original test alias is restored');
+  // The later notes test expects the original Word format's text preview.
+  await panel.getByLabel('Export format').selectOption('docx');
+  await poll(() => local('settings'), (value) => value?.defaultFormat === 'docx', 'the original export format is restored');
+  step('WebVTT downloads and reimports the exact escaped speaker alias and millisecond times, with redaction and no AI calls');
 
   // The recap captures above are in Saved meetings. The meeting steps count from an empty library.
   await worker.evaluate(async () => {
