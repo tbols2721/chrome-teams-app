@@ -50,7 +50,7 @@ own key.
 
 ## Status
 
-Version 0.7.0. Early software: read this before you rely on it.
+Version 0.7.1. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
@@ -69,70 +69,54 @@ Your first task after you install it: the check in
 
 ## Install
 
-The extension is not in the Chrome Web Store. Install the ready-made ZIP from a release (the
-easiest way), or build it from the source.
+The extension is not in the Chrome Web Store. Use the Git checkout for easy updates
+or download the ready-made ZIP from a release.
 
-### Install from a release
+### Install from Git (no build needed)
 
-1. Open the [latest release](https://github.com/tbols2721/chrome-teams-app/releases/latest) and
-   download **recap-export-<version>.zip**. Do not use **Source code (zip)**: that is the code
-   before the build, and Chrome cannot load it.
-2. Open `chrome://extensions` and turn on **Developer mode** (top right).
-3. Drag the ZIP onto the page. If your Chrome does not accept the drop, unzip the ZIP to a folder
-   that you keep (for example `Documents/recap-export`), select **Load unpacked**, and select
-   that folder.
-4. Pin the extension: select the puzzle icon in the toolbar, then the pin next to
-   **Recap Export**.
-
-Keep the unzipped folder where it is. To update, unzip the new release over the same folder and
-select the reload arrow on the extension's card: your settings and saved meetings stay.
-
-### Build from the source
-
-Use this to change the code, or to get changes that are not in a release yet.
-
-What you need:
-
-- Google Chrome (or another Chromium browser such as Microsoft Edge) on Windows, macOS, or Linux.
-- Node.js 20 or later, and Git.
-- Microsoft Teams in the browser: teams.microsoft.com or teams.cloud.microsoft. The Teams
-  desktop app is not supported, because a browser extension cannot see inside it.
+Once:
 
 ```bash
 git clone https://github.com/tbols2721/chrome-teams-app.git
-cd chrome-teams-app
-scripts/build.sh          # installs the packages, type checks, runs the tests, builds dist/
 ```
 
-`npm install && npm run build` also works, without the checks.
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Drag the checkout's **`dist/` folder** onto the extensions page, or select **Load unpacked**
+   and choose that folder. Do not select the checkout root.
+3. Pin **Recap Export** from the puzzle icon.
 
-Then load the extension:
+To update, run `git pull --ff-only` in the same checkout, click the reload arrow
+on the existing Recap Export card, and reload any open Teams tabs. No Node.js,
+npm, build, unzip, or reinstall is needed.
 
-1. Open `chrome://extensions`.
-2. Turn on **Developer mode** (top right).
-3. Select **Load unpacked** and select the `dist` folder of the project.
-4. Pin the extension: select the puzzle icon in the toolbar, then the pin next to
-   **Recap Export**.
+Already installed from this checkout's `dist/`? Keep that same path and reload.
+Check **Details > Source** on the extension card. A different folder gives Chrome
+a new unpacked extension identity with empty settings and library. Do not remove
+your existing extension to migrate. If you use an extracted release instead,
+continue updating that same folder or back up your data before switching.
 
-> **"Manifest file is missing or unreadable"?** You selected the source folder (for example the
-> `chrome-teams-app-main` folder of a GitHub ZIP download). The source has no extension in it
-> until you build it. Run `npm install && npm run build` in that folder, then select its `dist`
-> folder.
+### Install from a release
 
-To update a build from the source:
+1. Open the [latest release](https://github.com/tbols2721/chrome-teams-app/releases/latest)
+   and download **recap-export-<version>.zip**.
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Unzip to a permanent folder and select **Load unpacked**, or drag the ZIP onto the page.
+4. Keeping the same extracted folder, replace its files with the next release's
+   contents and click Reload. Reload Teams tabs too.
 
-1. Run `scripts/update.sh` in the folder that Chrome loads (see below). It gets the newest
-   version from GitHub, checks it, and builds `dist/`. It stops, and changes nothing, if you
-   changed files in the folder. (By hand: `git pull`, then `scripts/build.sh`.)
-2. On `chrome://extensions`, select the reload arrow on the **Recap Export** card.
-3. Load the Teams tabs again, so that they get the new content script.
+### Build from the source (developers only)
 
-Not sure which folder Chrome loads? Select **Details** on the **Recap Export** card: **Source**
-shows it. `scripts/update.sh` prints the folder it built, to compare.
+```bash
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
 
-Your settings and saved meetings stay when you reload. They do **not** stay if you remove the
-extension, or load it from a different folder: Chrome gives an unpacked extension from a new
-folder a new identity, with empty storage.
+The generated `dist/` folder is version-controlled. Commit its changes whenever
+you change the runtime. The pipeline checks it against a fresh build. When
+testing or updating your source build, keep the same `dist/` folder path.
+`scripts/update.sh` is an optional fast-forward-only helper for Git updates.
 
 ### One Chrome profile for each client
 
@@ -1276,30 +1260,23 @@ to `main` and each pull request: type check, unit and DOM tests, build, the brow
 Chrome for Testing, and the release ZIP. The ZIP of each run is kept for 30 days as the
 **recap-export** artifact of the run (Actions tab > the run > Artifacts).
 
-To publish a release:
-
-1. Set the new version in `package.json` and `src/manifest.json` (the same number), commit,
-   and push to `main`.
-2. Tag the commit and push the tag:
-
-   ```bash
-   git tag v0.7.0
-   git push origin v0.7.0
-   ```
-
-3. The pipeline runs all checks, checks that the tag matches the version, and publishes the
-   GitHub release with `recap-export-0.7.0.zip`, its checksum, install steps, and the list of
-   changes. If a check fails, no release is published.
-
-Do not commit `dist/` or `release/`; they are build output.
+A successful main build publishes a GitHub release for a new version automatically,
+with the tested ZIP and SHA-256 checksum. Pull requests never publish releases.
+The pipeline rebuilds and checks that the checked-in `dist/` exactly matches.
+When runtime files change, bump the version in `package.json`,
+`package-lock.json`, and `src/manifest.json`, run `npm run build`, and commit
+`dist/` with source changes. The pull-request check requires a new version for
+changes to the unpacked extension. Existing releases are not overwritten; a
+same-version rebuild must produce the exact existing ZIP. Documentation-only
+updates can reuse a version. Do not push manual release tags or commit
+`release/` ZIPs.
 
 **Model list updates.** A second workflow
 ([`.github/workflows/models.yml`](.github/workflows/models.yml)) runs each Monday and on demand
 (Actions tab > **Update models** > **Run workflow**). It asks the models endpoints of Anthropic
 and OpenAI which models exist, keeps the ones that answer questions (no audio, image, embedding,
 or dated snapshot models), and writes them to `src/core/models.json`. When the list changed, it
-runs all checks, including the browser test, and commits the new list to `main`; the next
-release ships it. Listing models is free. The workflow needs the repository secrets
+runs all checks, including the browser test, and commits the new list to `main`; the Build workflow then publishes the bumped patch version. Listing models is free. The workflow needs the repository secrets
 `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` (Settings > Secrets and variables > Actions); without
 a key it keeps that provider's list. It warns when a provider no longer lists the default model.
 Run it on your computer with `ANTHROPIC_API_KEY=... OPENAI_API_KEY=... npm run update-models`.

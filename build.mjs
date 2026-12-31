@@ -55,6 +55,15 @@ const pages = {
 
 const statics = [
   ['src/manifest.json', 'manifest.json'],
+  ['LICENSE', 'licenses/Recap-Export-LICENSE'],
+  ['node_modules/@anthropic-ai/sdk/LICENSE', 'licenses/anthropic-sdk-LICENSE'],
+  ['node_modules/@anthropic-ai/sdk/LICENSE-MIT', 'licenses/anthropic-sdk-LICENSE-MIT'],
+  ['node_modules/openai/LICENSE', 'licenses/openai-LICENSE'],
+  ['node_modules/@opentelemetry/api/LICENSE', 'licenses/opentelemetry-api-LICENSE'],
+  ['node_modules/@stablelib/base64/LICENSE', 'licenses/stablelib-base64-LICENSE'],
+  ['node_modules/fast-sha256/LICENSE', 'licenses/fast-sha256-LICENSE'],
+  ['third-party/standardwebhooks-1.3.0-LICENSE', 'licenses/standardwebhooks-LICENSE'],
+  ['third-party/README.md', 'licenses/README.md'],
   ['src/managed-schema.json', 'managed-schema.json'],
   ['src/ui.css', 'ui.css'],
   ['src/icons', 'icons'],
@@ -65,6 +74,7 @@ const statics = [
 
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
+await mkdir(`${outdir}/licenses`, { recursive: true });
 for (const [from, to] of statics) await cp(from, `${outdir}/${to}`, { recursive: true });
 
 if (watch) {

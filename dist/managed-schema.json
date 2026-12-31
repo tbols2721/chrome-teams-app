@@ -1,0 +1,97 @@
+{
+  "type": "object",
+  "properties": {
+    "exportDisabled": {
+      "title": "Disable export",
+      "description": "When true, the extension does not capture, copy, or save transcripts.",
+      "type": "boolean"
+    },
+    "clipboardDisabled": {
+      "title": "Disable copy",
+      "description": "When true, the extension does not copy transcripts to the clipboard.",
+      "type": "boolean"
+    },
+    "allowedFormats": {
+      "title": "Permitted export formats",
+      "description": "Format identifiers: txt, md, compact, chunks, vtt, srt, json, csv, docx, html. An empty list disables export.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "forceRedaction": {
+      "title": "Force redaction",
+      "description": "When true, the extension always removes email addresses and phone numbers.",
+      "type": "boolean"
+    },
+    "redactionPatterns": {
+      "title": "Redaction patterns",
+      "description": "Regular expressions. The extension removes each match from each export.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "networkCaptureDisabled": {
+      "title": "Disable network capture",
+      "description": "When true, the user cannot turn on the experimental network capture.",
+      "type": "boolean"
+    },
+    "captionCaptureDisabled": {
+      "title": "Disable live caption capture",
+      "description": "When true, the extension does not record the live captions of a meeting.",
+      "type": "boolean"
+    },
+    "libraryDisabled": {
+      "title": "Disable the saved-meeting library",
+      "description": "When true, the extension does not keep caption recordings on the computer after the browser closes.",
+      "type": "boolean"
+    },
+    "libraryMaxDays": {
+      "title": "Longest library retention (days)",
+      "description": "The library deletes a saved meeting after this many days, even when the user chose a longer time. 0 sets no limit.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3650
+    },
+    "aiDisabled": {
+      "title": "Disable Ask Claude",
+      "description": "When true, the user cannot send meeting text to the Claude API.",
+      "type": "boolean"
+    },
+    "aiWebSearchDisabled": {
+      "title": "Disable web search in Ask Claude",
+      "description": "When true, Claude cannot search the web for the user.",
+      "type": "boolean"
+    },
+    "noticeText": {
+      "title": "Notice text",
+      "description": "Replaces the notice that the user accepts before the first export.",
+      "type": "string"
+    },
+    "participantsDisabled": {
+      "title": "Disable the participant list",
+      "description": "The extension does not read the People panel of a meeting or the attendance report of a recap, and exports no participant list.",
+      "type": "boolean"
+    },
+    "screenshotsDisabled": {
+      "title": "Disable screenshots of shared content",
+      "description": "The extension takes no screenshots of the content that people share in a meeting, by hand or automatically.",
+      "type": "boolean"
+    },
+    "quickQuestions": {
+      "title": "Quick questions for Ask AI",
+      "description": "Buttons that every user gets in Ask AI, before their own. Each has a label (the button text, up to 40 characters) and a prompt (the question, up to 2000 characters). At most 12.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "prompt": { "type": "string" }
+        }
+      }
+    },
+    "aiProviders": {
+      "title": "Permitted Ask AI providers",
+      "description": "The AI providers that the user can select: \"anthropic\" (Claude) and \"openai\" (ChatGPT). Empty or not set: both.",
+      "type": "array",
+      "items": { "type": "string", "enum": ["anthropic", "openai"] }
+    }
+  }
+}
