@@ -69,6 +69,16 @@ describe('caption exporters', () => {
     expect(rows.map((row) => row.speaker)).toEqual(ROWS.map((row) => row.speaker));
     expect(rows.map((row) => row.startMs)).toEqual([1000, 4000, 10_000]);
   });
+  it('preserves reserved characters in WebVTT voice annotations on a round trip', () => {
+    const row: RawRow = { key: 'test', index: 0, speaker: 'Alias & <Lab>', timestamp: '0:01', text: 'Synthetic & <cue>' };
+    const sample = buildTranscript([row], {
+      meeting: { title: 'Synthetic fixture', host: 'example.invalid' }, method: 'import', adapter: 'test',
+    });
+    const output = getExporter('vtt').render(sample, OPTIONS) as string;
+    expect(output).toContain('<v Alias &amp; &lt;Lab&gt;>Synthetic &amp; &lt;cue&gt;</v>');
+    expect(parseVtt(output)[0]?.speaker).toBe(row.speaker);
+    expect(parseVtt(output)[0]?.text).toBe(row.text);
+  });
   it('writes SRT with comma decimals and cue numbers from 1', () => {
     const blocks = text('srt').trim().split('\n\n');
     expect(blocks).toHaveLength(3);
