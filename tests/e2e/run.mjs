@@ -305,7 +305,18 @@ try {
   await stalled.goto('https://teams.microsoft.com/v2/?count=120&layout=generic');
   const stalledTab = await tabIdOf(stalled);
   await waitForBadge(stalledTab, 'ON');
-  await stalled.evaluate(() => Object.defineProperty(document.querySelector('.box'), 'scrollTop', { get: () => 0, set: () => {} }));
+  // Use actual layout, not an expando property that would be invisible to
+  // the content script in Chrome's isolated world. This panel advertises
+  // scrolling but CSS prevents the scroll position from changing.
+  const stalledLayout = await stalled.evaluate(() => {
+    const scroller = document.querySelector('.box');
+    scroller.setAttribute('data-is-scrollable', 'true');
+    scroller.style.overflow = 'clip';
+    scroller.scrollTop = 360;
+    return { top: scroller.scrollTop, height: scroller.scrollHeight, viewport: scroller.clientHeight };
+  });
+  assert.equal(stalledLayout.top, 0);
+  assert.ok(stalledLayout.height > stalledLayout.viewport);
   const stalledResult = await capture(stalledTab);
   assert.equal(stalledResult.ok, true, stalledResult.error);
   assert.ok(stalledResult.model.segments.length > 0 && stalledResult.model.segments.length < 120);
