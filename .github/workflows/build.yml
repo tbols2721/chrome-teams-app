@@ -38,13 +38,13 @@ jobs:
 
       # Type check, unit and DOM tests, build, the browser test, then the ZIP.
       - name: Check, test, and package
-        run: xvfb-run -a scripts/release.sh --e2e
+        run: xvfb-run -a scripts/release.sh --e2e --dist-only
 
       - name: Verify checked-in unpacked build
         run: |
-          git diff --exit-code -- dist/
-          test -z "$(git ls-files --others --exclude-standard -- dist/)" || {
-            echo "::error::Build has new files in dist/. Run npm run build and commit all dist changes."
+          git diff --exit-code -- dist/ manifest.json
+          test -z "$(git ls-files --others --exclude-standard -- dist/ manifest.json)" || {
+            echo "::error::Build has new files in dist/. Run npm run build and commit dist/ and manifest.json."
             exit 1
           }
 
@@ -53,11 +53,11 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! git diff --quiet "$BASE_SHA" HEAD -- dist/; then
+          if ! git diff --quiet "$BASE_SHA" HEAD -- dist/ manifest.json; then
             base="$(git show "$BASE_SHA:package.json" | jq -r .version)"
             current="$(jq -r .version package.json)"
             if [[ "$base" == "$current" ]]; then
-              echo "::error::Unpacked runtime changed. Bump package.json, package-lock.json and src/manifest.json versions, rebuild and commit dist/."
+              echo "::error::Unpacked runtime changed. Bump package.json, package-lock.json and src/manifest.json versions, rebuild and commit dist/ and root manifest.json."
               exit 1
             fi
           fi
@@ -70,9 +70,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  root:
+    name: Test clean repository root
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install isolated test dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright-core install --with-deps chromium
+          echo "CHROME=$(node -p "require('playwright-core').chromium.executablePath()")" >> "$GITHUB_ENV"
+
+      - name: Load clean checkout without building
+        run: |
+          checkout="$(mktemp -d)"
+          git archive HEAD | tar -x -C "$checkout"
+          test ! -e "$checkout/node_modules"
+          RECAP_EXTENSION_DIR="$checkout" xvfb-run -a npm run e2e
+
   release:
     name: Publish the release
-    needs: build
+    needs: [build, root]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -104,9 +129,9 @@ jobs:
           cat > notes.md <<EOF
           ## Install
 
-          1. Download **${zip}** below, or clone the repository and select its checked-in \`dist/\` folder.
+          1. Download **${zip}** below, or clone the repository and select its repository root.
           2. Open \`chrome://extensions\` and turn on **Developer mode** (top right).
-          3. Drag the ZIP onto the page or unzip it to a permanent folder and select **Load unpacked**. For a Git checkout, load \`dist/\` once, then run \`git pull --ff-only\` and click Reload on the existing card.
+          3. Drag the ZIP onto the page or unzip it to a permanent folder and select **Load unpacked**. For a Git checkout, load the repository root once (or keep your existing \`dist/\` installation), then run \`git pull --ff-only\` and click Reload on the existing card.
 
           See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for the full guide.
 

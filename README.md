@@ -50,7 +50,7 @@ own key.
 
 ## Status
 
-Version 0.7.1. Early software: read this before you rely on it.
+Version 0.7.2. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
@@ -81,8 +81,9 @@ git clone https://github.com/tbols2721/chrome-teams-app.git
 ```
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Drag the checkout's **`dist/` folder** onto the extensions page, or select **Load unpacked**
-   and choose that folder. Do not select the checkout root.
+2. Drag the **checkout folder itself** onto the extensions page, or select **Load unpacked**
+   and choose the checkout root (the folder named `chrome-teams-app`). The root
+   manifest points at the checked-in runtime in `dist/`.
 3. Pin **Recap Export** from the puzzle icon.
 
 To update, run `git pull --ff-only` in the same checkout, click the reload arrow
@@ -90,6 +91,7 @@ on the existing Recap Export card, and reload any open Teams tabs. No Node.js,
 npm, build, unzip, or reinstall is needed.
 
 Already installed from this checkout's `dist/`? Keep that same path and reload.
+Both the root and `dist/` are supported. Changing paths changes the extension's ID.
 Check **Details > Source** on the extension card. A different folder gives Chrome
 a new unpacked extension identity with empty settings and library. Do not remove
 your existing extension to migrate. If you use an extracted release instead,
@@ -113,9 +115,9 @@ npm test
 npm run build
 ```
 
-The generated `dist/` folder is version-controlled. Commit its changes whenever
+The generated `dist/` folder and root `manifest.json` are version-controlled. Commit their changes whenever
 you change the runtime. The pipeline checks it against a fresh build. When
-testing or updating your source build, keep the same `dist/` folder path.
+testing or updating your source build, keep the same loaded folder path.
 `scripts/update.sh` is an optional fast-forward-only helper for Git updates.
 
 ### One Chrome profile for each client
@@ -1262,10 +1264,10 @@ Chrome for Testing, and the release ZIP. The ZIP of each run is kept for 30 days
 
 A successful main build publishes a GitHub release for a new version automatically,
 with the tested ZIP and SHA-256 checksum. Pull requests never publish releases.
-The pipeline rebuilds and checks that the checked-in `dist/` exactly matches.
+The pipeline rebuilds and checks that the checked-in `dist/` and root `manifest.json` exactly match.
 When runtime files change, bump the version in `package.json`,
 `package-lock.json`, and `src/manifest.json`, run `npm run build`, and commit
-`dist/` with source changes. The pull-request check requires a new version for
+`dist/` and root `manifest.json` with source changes. The pull-request check requires a new version for
 changes to the unpacked extension. Existing releases are not overwritten; a
 same-version rebuild must produce the exact existing ZIP. Documentation-only
 updates can reuse a version. Do not push manual release tags or commit

@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const dist = path.join(root, 'dist');
+const dist = path.resolve(process.env.RECAP_EXTENSION_DIR ?? path.join(root, 'dist'));
+const manifest = JSON.parse(readFileSync(path.join(dist, 'manifest.json'), 'utf8'));
+const optionsPage = manifest.options_ui.page;
+const panelPage = manifest.side_panel.default_path;
+const popupPage = manifest.action.default_popup;
+console.log(`Extension entry: ${dist} (version ${manifest.version})`);
 const fixtures = path.join(root, 'tests/fixtures');
 const shots = process.env.SHOTS ?? mkdtempSync(path.join(tmpdir(), 'recap-shots-'));
 const executablePath = process.env.CHROME ?? '/usr/bin/google-chrome';
@@ -338,7 +343,7 @@ try {
   // 5. Options page and network capture.
   const options = await context.newPage();
   watch(options);
-  await options.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await options.goto(`chrome-extension://${extensionId}/${optionsPage}`);
   await options.getByLabel('Read the transcript data that the page loads').check();
   await options.waitForTimeout(500);
   await options.screenshot({ path: path.join(shots, '5-options.png'), fullPage: true });
@@ -375,7 +380,7 @@ try {
   );
   const panel = await context.newPage();
   watch(panel);
-  await panel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await panel.goto(`chrome-extension://${extensionId}/${panelPage}`);
   await panel.locator('input[type=file]').setInputFiles(vtt);
   await panel.getByText('Imported 2 lines').waitFor();
   await panel.getByLabel('Remove email addresses').check();
@@ -431,7 +436,7 @@ try {
   assert.ok(!escaped.text.includes('avery@example.com') && !escaped.text.includes('Blake Rivers'));
   const roundtrip = await context.newPage();
   watch(roundtrip);
-  await roundtrip.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await roundtrip.goto(`chrome-extension://${extensionId}/${panelPage}`);
   await roundtrip.locator('input[type=file]').setInputFiles(escaped.destination);
   await roundtrip.getByText('Imported 2 lines from special-alias.vtt.', { exact: true }).waitFor();
   await roundtrip.getByLabel(`New name for ${specialAlias}`, { exact: true }).waitFor();
@@ -471,7 +476,7 @@ try {
   // The side panel page in a background tab follows the active tab: the meeting.
   const livePanel = await context.newPage();
   watch(livePanel);
-  await livePanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await livePanel.goto(`chrome-extension://${extensionId}/${panelPage}`);
   await meeting.bringToFront();
   await waitForBadge(meetingTab, 'ON');
   const liveLines = () => livePanel.locator('.conversation .line').count();
@@ -560,7 +565,7 @@ try {
   // The library in a new side panel: open the saved meeting with its bookmarks.
   const libraryPanel = await context.newPage();
   watch(libraryPanel);
-  await libraryPanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await libraryPanel.goto(`chrome-extension://${extensionId}/${panelPage}`);
   await libraryPanel.getByText('Saved meetings (1)').click();
   // Closing the tab saved again. The meeting stays marked as ended.
   assert.equal((await local('library:index'))[0].ended, true);
@@ -633,7 +638,7 @@ try {
   // 7c. Projects and Ask AI with a mock Claude API.
   const projectOptions = await context.newPage();
   watch(projectOptions);
-  await projectOptions.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await projectOptions.goto(`chrome-extension://${extensionId}/${optionsPage}`);
   await projectOptions.getByLabel('New project name').fill('Northwind');
   await projectOptions.getByRole('button', { name: 'Add project' }).click();
   await projectOptions.getByLabel('Background for Northwind').waitFor();
@@ -652,7 +657,7 @@ try {
   await worker.evaluate(() => chrome.storage.local.set({ 'ai:key': 'sk-ant-test-e2e' }));
   const aiPanel = await context.newPage();
   watch(aiPanel);
-  await aiPanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await aiPanel.goto(`chrome-extension://${extensionId}/${panelPage}`);
   await aiPanel.getByText(/^Saved meetings \(2\)$/).click();
   const fourLines = aiPanel.locator('.library .saved').filter({ hasText: '4 lines' });
   await fourLines.getByLabel(/^Project of /).selectOption(projectId);
@@ -707,7 +712,7 @@ try {
   // 7d. ChatGPT: the options select the provider and refresh the model list; the panel asks OpenAI.
   const aiOptions = await context.newPage();
   watch(aiOptions);
-  await aiOptions.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await aiOptions.goto(`chrome-extension://${extensionId}/${optionsPage}`);
   await worker.evaluate(() => chrome.storage.local.set({ 'ai:key:openai': 'sk-test-e2e-openai' }));
   await aiOptions.getByLabel('Provider').selectOption('openai');
   await poll(() => local('settings'), (value) => value?.aiProvider === 'openai' && value.aiNoticeAccepted === false, 'the provider is saved and the notice shows again');
@@ -813,7 +818,7 @@ try {
   await nextMeeting.goto('https://teams.microsoft.com/meeting?lines=3&step=15&people=1');
   const newPanel = await context.newPage();
   watch(newPanel);
-  await newPanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await newPanel.goto(`chrome-extension://${extensionId}/${panelPage}`);
   await nextMeeting.bringToFront();
   await nextMeeting.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
   await poll(() => newPanel.locator('.conversation .line').count(), (count) => count === 3, 'the side panel shows the 3 lines');
@@ -861,7 +866,7 @@ try {
   await shareMeeting.goto('https://teams.microsoft.com/meeting?lines=3&step=15&share=1');
   const sharePanel = await context.newPage();
   watch(sharePanel);
-  await sharePanel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`);
+  await sharePanel.goto(`chrome-extension://${extensionId}/${panelPage}`);
   await shareMeeting.bringToFront();
   await shareMeeting.waitForFunction(() => window.mockDone === true, null, { timeout: 20_000 });
   await shareMeeting.waitForFunction(() => document.querySelector('video')?.readyState >= 2, null, { timeout: 10_000 });
@@ -935,7 +940,7 @@ try {
   // 8. Popup page loads.
   const popup = await context.newPage();
   watch(popup);
-  await popup.goto(`chrome-extension://${extensionId}/popup/index.html`);
+  await popup.goto(`chrome-extension://${extensionId}/${popupPage}`);
   await popup.getByRole('button', { name: 'Open the side panel' }).waitFor();
   await popup.screenshot({ path: path.join(shots, '7-popup.png') });
   step('the popup loads');
