@@ -38,7 +38,7 @@ jobs:
 
       # Type check, unit and DOM tests, build, the browser test, then the ZIP.
       - name: Check, test, and package
-        run: xvfb-run -a scripts/release.sh --e2e
+        run: xvfb-run -a scripts/release.sh --e2e --dist-only
 
       - name: Verify checked-in unpacked build
         run: |
@@ -70,9 +70,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  root:
+    name: Test clean repository root
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install isolated test dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright-core install --with-deps chromium
+          echo "CHROME=$(node -p "require('playwright-core').chromium.executablePath()")" >> "$GITHUB_ENV"
+
+      - name: Load clean checkout without building
+        run: |
+          checkout="$(mktemp -d)"
+          git archive HEAD | tar -x -C "$checkout"
+          test ! -e "$checkout/node_modules"
+          RECAP_EXTENSION_DIR="$checkout" xvfb-run -a npm run e2e
+
   release:
     name: Publish the release
-    needs: build
+    needs: [build, root]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

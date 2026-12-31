@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # Builds a release ZIP for the Chrome Web Store, with a SHA-256 checksum.
-# Usage: scripts/release.sh [--e2e]
+# Usage: scripts/release.sh [--e2e] [--dist-only]
 #   --e2e   also run the browser test and the speed test with its budgets
 #           (needs Chrome for Testing or Chromium)
+#   --dist-only   CI runs the root browser check in a separate parallel job
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 run_e2e=false
-if [[ "${1:-}" == "--e2e" ]]; then
-  run_e2e=true
-fi
+dist_only=false
+for arg in "$@"; do
+  case "$arg" in
+    --e2e) run_e2e=true ;;
+    --dist-only) dist_only=true ;;
+    *) echo "Unknown argument: $arg" >&2; exit 1 ;;
+  esac
+done
 
 version="$(jq -r .version package.json)"
 manifest_version="$(jq -r .version src/manifest.json)"
@@ -27,7 +33,7 @@ npm test
 npm run build
 if [[ "${run_e2e}" == true ]]; then
   npm run e2e
-  RECAP_EXTENSION_DIR="$PWD" npm run e2e
+  if [[ "$dist_only" == false ]]; then RECAP_EXTENSION_DIR="$PWD" npm run e2e; fi
   npm run perf
 fi
 
