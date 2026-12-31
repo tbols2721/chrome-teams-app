@@ -83,6 +83,61 @@ describe('capture of a virtual list', () => {
     expect(result.rows).toHaveLength(80);
   });
 
+  it('waits for a known virtual row window even when rendering starts after the quiet interval', async () => {
+    const { scroller } = mount({ count: 80, layout: 'stream', simulateLayout: true, asyncMs: 70 });
+    // Start with a different window on screen; jumping to the top is also asynchronous.
+    scroller.scrollTop = 2500;
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    const panel = findPanel(document, null);
+    if (!panel) throw new Error('no panel');
+    const result = await captureRows(panel.adapter, panel.root, { quietMs: 5, maxWaitMs: 200 });
+    expect(result.rows.map((row) => row.index)).toEqual(Array.from({ length: 80 }, (_, index) => index));
+    expect(checkCompleteness(result).complete).toBe(true);
+    expect(scroller.scrollTop).toBe(2500);
+  });
+
+  it('reports incomplete when an unknown-count scroll stops before the end', async () => {
+    const { scroller } = mount({ count: 120, layout: 'generic', simulateLayout: true });
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 0, set: () => {} });
+    const panel = findPanel(document, null);
+    if (!panel) throw new Error('no panel');
+    const result = await captureRows(panel.adapter, panel.root, FAST);
+    expect(result.expectedCount).toBeNull();
+    expect(result.rows.length).toBeGreaterThan(0);
+    expect(result.rows.length).toBeLessThan(120);
+    expect(result.interrupted).toBe(true);
+    const check = checkCompleteness(result);
+    expect(check.complete).toBe(false);
+    expect(check.warnings[0]).toContain('stopped scrolling or updating');
+  });
+
+  it('returns a partial capture when a known virtual window does not update before its deadline', async () => {
+    const { scroller } = mount({ count: 120, layout: 'stream', simulateLayout: true, asyncMs: 70 });
+    scroller.scrollTop = 2000;
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    const panel = findPanel(document, null);
+    if (!panel) throw new Error('no panel');
+    const result = await captureRows(panel.adapter, panel.root, { quietMs: 5, maxWaitMs: 20 });
+    expect(result.interrupted).toBe(true);
+    expect(result.cancelled).toBe(false);
+    expect(result.rows.length).toBeGreaterThan(0);
+    expect(result.rows.length).toBeLessThan(120);
+    expect(checkCompleteness(result).complete).toBe(false);
+    expect(scroller.scrollTop).toBe(2000);
+  });
+
+  it('restores the original scroll position after a capture error', async () => {
+    const { scroller } = mount({ count: 120, layout: 'stream', simulateLayout: true });
+    scroller.scrollTop = 2000;
+    const panel = findPanel(document, null);
+    if (!panel) throw new Error('no panel');
+    await expect(captureRows(panel.adapter, panel.root, {
+      ...FAST,
+      onProgress: () => { throw new Error('synthetic interruption'); },
+    })).rejects.toThrow('synthetic interruption');
+    expect(scroller.scrollTop).toBe(2000);
+  });
+
   it('uses custom selectors before the built-in adapters', async () => {
     mount({ count: 40, layout: 'generic', simulateLayout: true });
     const panel = findPanel(document, { row: '.r', speaker: 'b', timestamp: 'i', text: 'p', scroller: '.box' });

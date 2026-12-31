@@ -28,32 +28,65 @@ export interface CaptureResult {
   expectedCount: number | null;
   cancelled: boolean;
   hitLimit: boolean;
+  /** True when the transcript stops scrolling or updating before the end. */
+  interrupted: boolean;
   steps: number;
 }
 
-function settle(target: Element, quietMs: number, maxWaitMs: number): Promise<void> {
-  return new Promise((resolve) => {
-    const view = target.ownerDocument.defaultView;
-    const Observer = view?.MutationObserver;
+// A virtual list may start rendering *after* the usual quiet interval. When
+// its row count proves that only one window is present, wait for that window
+// to change as well as for quiet, with the same bounded deadline.
+function settle(
+  target: Element,
+  quietMs: number,
+  maxWaitMs: number,
+  signal?: AbortSignal,
+  ready?: () => boolean,
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const Observer = target.ownerDocument.defaultView?.MutationObserver;
     let quietTimer: ReturnType<typeof setTimeout> | undefined;
+    let maxTimer: ReturnType<typeof setTimeout> | undefined;
     let observer: MutationObserver | undefined;
-    const finish = (): void => {
+    const cleanup = (): void => {
       clearTimeout(quietTimer);
       clearTimeout(maxTimer);
       observer?.disconnect();
-      resolve();
+      signal?.removeEventListener('abort', abort);
     };
-    const maxTimer = setTimeout(finish, maxWaitMs);
+    const finish = (ok: boolean): void => {
+      cleanup();
+      resolve(ok);
+    };
+    const abort = (): void => finish(false);
+    const check = (deadline: boolean): void => {
+      try {
+        if (signal?.aborted) finish(false);
+        else if (!ready || ready()) finish(true);
+        else if (deadline) finish(false);
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    };
     const restart = (): void => {
       clearTimeout(quietTimer);
-      quietTimer = setTimeout(finish, quietMs);
+      quietTimer = setTimeout(() => check(false), quietMs);
     };
+    maxTimer = setTimeout(() => check(true), maxWaitMs);
     if (Observer) {
       observer = new Observer(restart);
-      observer.observe(target, { childList: true, subtree: true, characterData: true });
+      observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-list-index', 'aria-posinset', 'data-index', 'data-item-index'] });
     }
-    restart();
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    else restart();
   });
+}
+
+/** aria-setsize counts list positions; one position may hold several lines. */
+function positions(rows: RawRow[]): number {
+  return rows.every((row) => row.index !== null) ? new Set(rows.map((row) => row.index)).size : rows.length;
 }
 
 /** Scrolls through the transcript panel and returns each row one time. */
@@ -64,12 +97,16 @@ export async function captureRows(adapter: Adapter, root: Element, options: Capt
   const stepRatio = options.stepRatio ?? 0.75;
 
   const seen = new Map<string, RawRow>();
+  const seenPositions = new Set<number>();
+  let allSeenIndexed = true;
   let expected: number | null = null;
-  const collect = (): number => {
+  const collect = (rows: RawRow[]): number => {
     let added = 0;
-    for (const row of adapter.read(root)) {
+    for (const row of rows) {
       if (!seen.has(row.key)) {
         seen.set(row.key, row);
+        if (row.index === null) allSeenIndexed = false;
+        else seenPositions.add(row.index);
         added += 1;
       }
     }
@@ -78,56 +115,90 @@ export async function captureRows(adapter: Adapter, root: Element, options: Capt
   };
 
   const scroller = adapter.scroller(root);
-  let cancelled = false;
+  let cancelled = Boolean(options.signal?.aborted);
   let hitLimit = false;
+  let interrupted = false;
   let steps = 0;
 
   if (!scroller) {
-    collect();
+    if (!cancelled) collect(adapter.read(root));
     options.onProgress?.({ rows: seen.size, expected, fraction: 1 });
-  } else {
+  } else if (!cancelled) {
     const original = scroller.scrollTop;
-    scroller.scrollTop = 0;
-    await settle(root, quietMs, maxWaitMs);
-
-    let idleAtEnd = 0;
-    let stuck = 0;
-    for (;;) {
-      if (options.signal?.aborted) {
-        cancelled = true;
-        break;
+    const wait = async (before: RawRow[], target: number): Promise<boolean> => {
+      const capturedPositions = allSeenIndexed ? seenPositions.size : seen.size;
+      const virtual = expected !== null && expected > positions(before) && expected > capturedPositions;
+      const moved = Math.abs(scroller.scrollTop - target) > 2;
+      const changed = virtual && moved ? (): boolean => {
+        const current = adapter.read(root);
+        return current.length > 0 && (current.length !== before.length || current.some((row, index) => row.key !== before[index]?.key));
+      } : undefined;
+      scroller.scrollTop = target;
+      const ok = await settle(root, quietMs, maxWaitMs, options.signal, changed);
+      if (!ok) {
+        cancelled = Boolean(options.signal?.aborted);
+        interrupted = !cancelled;
       }
-      steps += 1;
-      if (steps > maxSteps) {
-        hitLimit = true;
-        break;
-      }
+      return ok;
+    };
+    try {
+      expected = adapter.expectedCount(root);
+      const starting = adapter.read(root);
+      let ready = await wait(starting, 0);
+      if (interrupted) collect(starting); // Keep the last observed window, but report an incomplete capture.
+      let idleAtEnd = 0;
+      let stuck = 0;
+      while (ready) {
+        if (options.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        if (!root.isConnected || !scroller.isConnected) {
+          interrupted = true;
+          break;
+        }
+        steps += 1;
+        if (steps > maxSteps) {
+          hitLimit = true;
+          break;
+        }
 
-      const added = collect();
-      const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      const position = scroller.scrollTop;
-      options.onProgress?.({ rows: seen.size, expected, fraction: max > 0 ? Math.min(1, position / max) : 1 });
+        const rows = adapter.read(root);
+        const added = collect(rows);
+        const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const position = scroller.scrollTop;
+        options.onProgress?.({ rows: seen.size, expected, fraction: max > 0 ? Math.min(1, position / max) : 1 });
+        if (options.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
 
-      if (position >= max - 2) {
-        // At the end. Wait, because the page can load more rows.
-        idleAtEnd = added === 0 ? idleAtEnd + 1 : 0;
-        if (idleAtEnd >= 2) break;
-        await settle(root, quietMs, maxWaitMs);
-        continue;
-      }
+        if (position >= max - 2) {
+          // At the end. Wait, because the page can load more rows.
+          idleAtEnd = added === 0 ? idleAtEnd + 1 : 0;
+          if (idleAtEnd >= 2) break;
+          if (!(await settle(root, quietMs, maxWaitMs, options.signal))) {
+            cancelled = true;
+            break;
+          }
+          continue;
+        }
 
-      idleAtEnd = 0;
-      scroller.scrollTop = Math.min(max, position + Math.max(40, scroller.clientHeight * stepRatio));
-      await settle(root, quietMs, maxWaitMs);
-      if (scroller.scrollTop === position) {
-        stuck += 1;
-        if (stuck >= 3) break;
-      } else {
-        stuck = 0;
+        idleAtEnd = 0;
+        ready = await wait(rows, Math.min(max, position + Math.max(40, scroller.clientHeight * stepRatio)));
+        if (scroller.scrollTop === position) {
+          stuck += 1;
+          if (stuck >= 3) {
+            if (!cancelled) interrupted = true;
+            break;
+          }
+        } else {
+          stuck = 0;
+        }
       }
+    } finally {
+      scroller.scrollTop = original;
     }
-
-    scroller.scrollTop = original;
   }
 
   let rows = [...seen.values()];
@@ -135,5 +206,5 @@ export async function captureRows(adapter: Adapter, root: Element, options: Capt
     // Array.prototype.sort is stable, so rows in one list position keep their sequence.
     rows = rows.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
   }
-  return { rows, expectedCount: expected, cancelled, hitLimit, steps };
+  return { rows, expectedCount: expected, cancelled, hitLimit, interrupted, steps };
 }

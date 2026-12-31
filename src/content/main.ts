@@ -732,12 +732,7 @@ async function capture(): Promise<Transcript> {
           }
         },
       });
-      const check = checkCompleteness({
-        rows: result.rows,
-        expectedCount: result.expectedCount,
-        cancelled: result.cancelled,
-        hitLimit: result.hitLimit,
-      });
+      const check = checkCompleteness(result);
       model = buildTranscript(result.rows, {
         meeting,
         method: 'dom',

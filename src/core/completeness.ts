@@ -11,6 +11,8 @@ export interface CompletenessInput {
   cancelled: boolean;
   /** True when the loop stopped at its safety limit. */
   hitLimit: boolean;
+  /** The panel stopped scrolling or updating before the end. */
+  interrupted?: boolean;
 }
 
 export interface CompletenessResult {
@@ -19,7 +21,7 @@ export interface CompletenessResult {
 }
 
 export function checkCompleteness(input: CompletenessInput): CompletenessResult {
-  const { rows, expectedCount, cancelled, hitLimit } = input;
+  const { rows, expectedCount, cancelled, hitLimit, interrupted } = input;
   const warnings: string[] = [];
   let complete = true;
 
@@ -29,6 +31,10 @@ export function checkCompleteness(input: CompletenessInput): CompletenessResult 
   }
   if (hitLimit) {
     warnings.push('The capture stopped at its step limit. Lines at the end can be missing.');
+    complete = false;
+  }
+  if (interrupted) {
+    warnings.push('The transcript panel stopped scrolling or updating before the end. Lines may be missing.');
     complete = false;
   }
   if (rows.length === 0) {

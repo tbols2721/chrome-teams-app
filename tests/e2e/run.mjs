@@ -279,6 +279,41 @@ try {
   step('the heuristic adapter reads 250 of 250 lines with correct speakers');
   await generic.close();
 
+  // A slow virtual list: the displayed rows update later than the usual
+  // 150 ms quiet interval. Start in its middle and require the full capture.
+  const slow = await context.newPage();
+  watch(slow);
+  await slow.goto('https://teams.microsoft.com/v2/?count=32&layout=stream&async=350');
+  const slowTab = await tabIdOf(slow);
+  await waitForBadge(slowTab, 'ON');
+  await slow.evaluate(() => { document.querySelector('.ms-FocusZone').scrollTop = 900; });
+  await slow.waitForFunction(() => Number(document.querySelector('[data-list-index]')?.getAttribute('data-list-index')) > 0);
+  const slowResult = await capture(slowTab);
+  assert.equal(slowResult.ok, true, slowResult.error);
+  assert.equal(slowResult.model.capture.complete, true, JSON.stringify(slowResult.model.capture.warnings));
+  assert.equal(slowResult.model.segments.length, 32);
+  const slowTexts = await slow.evaluate(() => Array.from({ length: 32 }, (_, index) => window.mockLineData(index).text));
+  assert.deepEqual(slowResult.model.segments.map((line) => line.text), slowTexts);
+  assert.equal(await slow.locator('.ms-FocusZone').evaluate((scroller) => scroller.scrollTop), 900);
+  await slow.close();
+  step('a slow known-count virtual list captures all 32 lines in order and restores the original scroll');
+
+  // A scroller that does not advance must never present an unknown-count
+  // capture as complete. This is synthetic, not a real Teams selector claim.
+  const stalled = await context.newPage();
+  watch(stalled);
+  await stalled.goto('https://teams.microsoft.com/v2/?count=120&layout=generic');
+  const stalledTab = await tabIdOf(stalled);
+  await waitForBadge(stalledTab, 'ON');
+  await stalled.evaluate(() => Object.defineProperty(document.querySelector('.box'), 'scrollTop', { get: () => 0, set: () => {} }));
+  const stalledResult = await capture(stalledTab);
+  assert.equal(stalledResult.ok, true, stalledResult.error);
+  assert.ok(stalledResult.model.segments.length > 0 && stalledResult.model.segments.length < 120);
+  assert.equal(stalledResult.model.capture.complete, false);
+  assert.match(stalledResult.model.capture.warnings.join(' '), /stopped scrolling or updating/);
+  await stalled.close();
+  step('a stalled unknown-count virtual list reports a partial capture instead of a false complete result');
+
   // 4. A page with no transcript.
   const chat = await context.newPage();
   await chat.goto('https://teams.microsoft.com/chat');

@@ -254,7 +254,7 @@ Use this for a meeting that was transcribed. Teams shows the transcript in the m
 
 Teams shows a long transcript in a "virtual" list: only the lines on the screen exist in the
 page. The extension scrolls the transcript panel from the top to the end and reads each line
-one time, then puts the list back. A progress bar shows the count. **Stop** stops it.
+one time, then puts the list back. When the page reports a total count larger than the current row window, capture waits for the new window after a scroll, within a fixed time limit. A progress bar shows the count. **Stop** stops it.
 
 It finds the lines with three adapters, in this order:
 
@@ -264,7 +264,7 @@ It finds the lines with three adapters, in this order:
 
 After the capture, a **completeness check** compares the number of lines with the count that
 the page reports, looks for gaps in the list positions, and checks that the times go forward.
-If lines are missing, a warning says so.
+If lines are missing or the panel stops scrolling or updating, a warning says so. An interrupted capture is not marked complete or saved automatically.
 
 ### Steps
 
