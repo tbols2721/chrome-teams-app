@@ -358,10 +358,14 @@ try {
   // Voice annotations allow entities; the label must not become markup or be truncated.
   const specialAlias = 'Alias & <Lab>';
   const aliasInput = panel.getByLabel('New name for Blake Rivers');
+  // Leave an unredacted preview cached, then change all controls and export
+  // without waiting for the preview render or the settings write.
+  await panel.getByLabel('Remove email addresses').uncheck();
+  await poll(() => local('settings'), (value) => value?.redactEmail === false, 'redaction is disabled for the synthetic input');
   await aliasInput.fill(specialAlias);
   await aliasInput.blur();
-  await poll(() => local('settings'), (value) => value?.aliases?.['Blake Rivers'] === specialAlias, 'the special alias is saved');
   await panel.getByLabel('Export format').selectOption('vtt');
+  await panel.getByLabel('Remove email addresses').check();
   const exportVtt = async (target, filename) => {
     const [file] = await Promise.all([target.waitForEvent('download'), target.getByRole('button', { name: 'Download' }).click()]);
     assert.match(file.suggestedFilename(), /\.vtt$/);
@@ -385,6 +389,7 @@ try {
   await roundtrip.locator('input[type=file]').setInputFiles(escaped.destination);
   await roundtrip.getByText('Imported 2 lines from special-alias.vtt.', { exact: true }).waitFor();
   await roundtrip.getByLabel(`New name for ${specialAlias}`, { exact: true }).waitFor();
+  await poll(() => roundtrip.locator('.conversation .line').count(), (count) => count === 2, 'the reimported conversation is visible');
   assert.equal(await roundtrip.locator('.speakers tbody tr').last().locator('td').nth(1).textContent(), specialAlias);
   assert.equal(await roundtrip.locator('.speakers lab, .conversation lab').count(), 0, 'the alias is rendered as text, not markup');
   assert.equal(await roundtrip.locator('.conversation .line').count(), 2);

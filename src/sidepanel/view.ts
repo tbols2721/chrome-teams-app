@@ -105,8 +105,30 @@ export function scheduleRender(liveOnly = false): void {
 
 onAnnotationsChange(() => scheduleRender());
 
+// Serialize the panel's setting writes. A quick series of edits must not
+// race the read-modify-write in saveSettings, especially privacy controls.
+let settingsWrite: Promise<void> = Promise.resolve();
+let settingsWriteFailed = false;
+
 /** Saves a change of the settings, and draws the view with it. */
-export async function persist(patch: Partial<Settings>): Promise<void> {
-  state.settings = await saveSettings(patch);
-  scheduleRender();
+export function persist(patch: Partial<Settings> | ((current: Settings) => Partial<Settings>)): Promise<void> {
+  const next = settingsWrite.then(async () => {
+    state.settings = await saveSettings(patch);
+    scheduleRender();
+  });
+  settingsWrite = next.catch(() => {
+    settingsWriteFailed = true;
+    setStatus('A setting could not be saved. Reload the side panel and check the privacy settings before exporting.', 'error');
+  });
+  return next;
+}
+
+/** Wait for edits already made in this panel, including another queued edit. */
+export async function settingsSaved(): Promise<boolean> {
+  let pending: Promise<void>;
+  do {
+    pending = settingsWrite;
+    await pending;
+  } while (pending !== settingsWrite);
+  return !settingsWriteFailed;
 }
