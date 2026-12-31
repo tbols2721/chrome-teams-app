@@ -1,11 +1,10 @@
-# Build and test on each push and pull request. A version tag (v1.2.3) also
-# publishes a GitHub release with the extension ZIP and its checksum.
+# Build and test each push/PR. A successful main build publishes its version
+# as an immutable GitHub release with the exact tested ZIP and checksum.
 name: Build
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -14,7 +13,7 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -23,6 +22,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -39,6 +40,28 @@ jobs:
       - name: Check, test, and package
         run: xvfb-run -a scripts/release.sh --e2e
 
+      - name: Verify checked-in unpacked build
+        run: |
+          git diff --exit-code -- dist/
+          test -z "$(git ls-files --others --exclude-standard -- dist/)" || {
+            echo "::error::Build has new files in dist/. Run npm run build and commit all dist changes."
+            exit 1
+          }
+
+      - name: Require a new version for unpacked extension changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git diff --quiet "$BASE_SHA" HEAD -- dist/; then
+            base="$(git show "$BASE_SHA:package.json" | jq -r .version)"
+            current="$(jq -r .version package.json)"
+            if [[ "$base" == "$current" ]]; then
+              echo "::error::Unpacked runtime changed. Bump package.json, package-lock.json and src/manifest.json versions, rebuild and commit dist/."
+              exit 1
+            fi
+          fi
+
       - name: Keep the extension ZIP
         uses: actions/upload-artifact@v4
         with:
@@ -50,7 +73,7 @@ jobs:
   release:
     name: Publish the release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -58,13 +81,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check that the tag matches the version
+      - name: Read version
         run: |
           version="$(jq -r .version package.json)"
-          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::The tag is ${GITHUB_REF_NAME}, but package.json has version ${version}."
-            exit 1
-          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "VERSION=${version}" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v4
@@ -76,22 +96,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          tag="v${VERSION}"
           zip="recap-export-${VERSION}.zip"
+          (cd release && sha256sum --check "${zip}.sha256")
           sum="$(cut -d' ' -f1 "release/${zip}.sha256")"
           cat > notes.md <<EOF
           ## Install
 
-          1. Download **${zip}** below. Do not use "Source code": that is the code before the build, and Chrome cannot load it.
+          1. Download **${zip}** below, or clone the repository and select its checked-in \`dist/\` folder.
           2. Open \`chrome://extensions\` and turn on **Developer mode** (top right).
-          3. Drag the ZIP onto the page. If your Chrome does not accept the drop, unzip it to a folder that you keep, select **Load unpacked**, and select that folder.
+          3. Drag the ZIP onto the page or unzip it to a permanent folder and select **Load unpacked**. For a Git checkout, load \`dist/\` once, then run \`git pull --ff-only\` and click Reload on the existing card.
 
           See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for the full guide.
 
           SHA-256 of the ZIP: \`${sum}\`
           EOF
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" "release/${zip}" "release/${zip}.sha256" --clobber
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # A documentation-only rebuild can reuse the same version, but never overwrite a release.
+            mkdir -p existing
+            gh release download "$tag" --pattern "$zip" --pattern "${zip}.sha256" --dir existing
+            (cd existing && sha256sum --check "${zip}.sha256")
+            cmp "existing/$zip" "release/$zip" || {
+              echo "::error::Version $VERSION is already published with different bytes. Bump the version."
+              exit 1
+            }
+            echo "Release $tag already exists with identical bytes."
           else
-            gh release create "${GITHUB_REF_NAME}" "release/${zip}" "release/${zip}.sha256" \
-              --title "Recap Export ${VERSION}" --notes-file notes.md --generate-notes --verify-tag
+            # Do not point an existing tag at a different commit, or make a release for it silently.
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "::error::Tag $tag already exists without a release. Resolve explicitly."
+              exit 1
+            fi
+            gh release create "$tag" "release/$zip" "release/${zip}.sha256" \
+              --target "$GITHUB_SHA" --title "Recap Export ${VERSION}" --notes-file notes.md --generate-notes
           fi

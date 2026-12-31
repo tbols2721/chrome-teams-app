@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Updates this copy of the source to the newest version on GitHub, then checks
-# and builds it into dist/ (scripts/build.sh). Chrome does not let a script
+# Updates this copy and its checked-in dist/ to the newest version on GitHub.
+# Chrome does not let a script
 # reload an extension: the script says what to select in Chrome after it.
 # Usage: scripts/update.sh
 set -euo pipefail
@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$(pwd)"
 
-version() { node -p "require('./package.json').version"; }
+version() { python3 -c 'import json; print(json.load(open("package.json"))["version"])'; }
 
 # A pull could mix the update with your own changes: stop before it does.
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
@@ -41,17 +41,15 @@ fi
 
 after_version="$(version)"
 
-# Built each time, also with nothing new from GitHub: dist/ can be older than
-# the source (after a "git pull" by hand), and a build cannot tell.
-scripts/build.sh
-
+# The tested, checked-in dist/ is already updated by the fast-forward.
+test -f dist/manifest.json
 echo
 if [[ "$(git rev-parse HEAD)" == "${before_commit}" ]]; then
-  echo "No new version on GitHub. Recap Export ${after_version} is built again in:"
+  echo "No new version on GitHub. Recap Export ${after_version} is ready in:"
 elif [[ "${before_version}" == "${after_version}" ]]; then
-  echo "Recap Export ${after_version} (with the newest changes) is built in:"
+  echo "Recap Export ${after_version} (with the newest changes) is ready in:"
 else
-  echo "Recap Export ${before_version} -> ${after_version} is built in:"
+  echo "Recap Export ${before_version} -> ${after_version} is ready in:"
 fi
 echo "  ${root}/dist"
 echo

@@ -32,8 +32,20 @@ fi
 
 mkdir -p release
 rm -f "release/${artifact}" "release/${artifact}.sha256"
-# -X leaves out extra file attributes, so the ZIP is the same on each machine.
-(cd dist && find . -type f | LC_ALL=C sort | zip -q -X "../release/${artifact}" -@)
+# Use stable paths, order, metadata and uncompressed entries for byte reproducibility.
+python3 - "$artifact" <<'PYZIP'
+from pathlib import Path
+from zipfile import ZipFile, ZipInfo, ZIP_STORED
+import sys
+root = Path("dist")
+with ZipFile(Path("release") / sys.argv[1], "w", compression=ZIP_STORED) as archive:
+    for file in sorted(root.rglob("*")):
+        if file.is_file():
+            info = ZipInfo(file.relative_to(root).as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, file.read_bytes())
+PYZIP
 (cd release && sha256sum "${artifact}" > "${artifact}.sha256")
 
 echo "Built release/${artifact}"

@@ -163,8 +163,8 @@ Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by 
 
 - `src/core/models.json` is the built-in list. The **Update models** workflow
   (`.github/workflows/models.yml`, weekly and on demand) rewrites it with
-  `scripts/update-models.ts` from the models endpoints and commits it to `main` after all checks
-  pass. Do not edit it by hand except to fix a wrong entry; the next run rewrites it.
+  `scripts/update-models.ts` from the models endpoints and commits it with a patch version bump and regenerated dist/ to `main` after all checks
+  pass, then dispatches Build to publish. Do not edit it by hand except to fix a wrong entry; the next run rewrites it.
 - The filter (which models answer questions) is `src/core/model-filter.ts`, shared by the
   script and the options (**Refresh the model list**). It has no imports, so that Node runs it
   with type stripping. When a provider adds a kind of model that cannot answer (audio, image,
@@ -204,27 +204,14 @@ Load `dist/` with **Load unpacked** on `chrome://extensions` to try a change by 
 
 ## CI and releases
 
-`.github/workflows/build.yml`:
-
-- **On each push to `main` and each pull request:** `npm ci`, install Chrome for Testing, then
-  `xvfb-run -a scripts/release.sh --e2e` (type check, tests, build, browser test, ZIP). The ZIP
-  is kept as the `recap-export` artifact for 30 days.
-- **On a tag `v*`:** the same, then the release job checks that the tag equals `v` + the
-  `package.json` version, and publishes the GitHub release with the ZIP and its `.sha256`.
-
-To release version X.Y.Z:
-
-1. Set `"version": "X.Y.Z"` in both `package.json` and `src/manifest.json` (`release.sh` fails
-   if they differ). Update the README status line. Commit and push to `main`.
-2. Wait for the build of that commit to pass.
-3. `git tag vX.Y.Z && git push origin vX.Y.Z` in this repository.
-4. Watch the run (`gh run watch`), then check the release page and its ZIP.
-
-Do not publish releases by hand, and do not commit `dist/` or `release/`.
-
-`.github/workflows/models.yml` (**Update models**): each Monday and on demand. It needs the
-repository secrets `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` (a missing key skips that provider)
-and commits as `github-actions[bot]`. Pull before you work: it can add commits to `main`.
+`.github/workflows/build.yml` verifies both source and checked-in `dist/` on PRs
+and main. A successful main build automatically publishes the exact tested ZIP
+and checksum for the new version. Runtime changes require a new version in
+package.json, package-lock.json and src/manifest.json. Run npm run build and
+commit the generated dist/ with the sources. Do not commit release/ or overwrite
+published tags/assets. Update the README status line with each release. The weekly
+model workflow may update main; pull before working. Documentation-only changes can reuse a version when
+the ZIP is identical. Do not publish releases by hand.
 
 ## Commits
 

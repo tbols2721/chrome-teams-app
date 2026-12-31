@@ -1,7 +1,7 @@
 # Each week: read the model lists of Anthropic and OpenAI and update the
 # built-in list of the extension (src/core/models.json). When a list changed,
 # the type check, the tests, the build, and the browser test run, then the
-# change is committed to main. The next release ships it. (Users can also get
+# change is committed to main and the Build workflow publishes its new version. (Users can also get
 # new models at once with "Refresh the model list" in Options.)
 #
 # Needs the repository secrets ANTHROPIC_API_KEY and OPENAI_API_KEY. A missing
@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: update-models
@@ -56,6 +57,13 @@ jobs:
           npx playwright-core install --with-deps chromium
           echo "CHROME=$(node -p "require('playwright-core').chromium.executablePath()")" >> "$GITHUB_ENV"
 
+      - name: Bump patch version
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          npm version patch --no-git-tag-version
+          sed -i -E "s/^Version [0-9]+\.[0-9]+\.[0-9]+\./Version $(jq -r .version package.json)./" README.md
+          node --input-type=module -e 'import fs from "node:fs"; const path = "src/manifest.json"; const m = JSON.parse(fs.readFileSync(path)); m.version = JSON.parse(fs.readFileSync("package.json")).version; fs.writeFileSync(path, JSON.stringify(m, null, 2) + "\n");'
+
       - name: Check, test, and package
         if: steps.diff.outputs.changed == 'true'
         run: xvfb-run -a scripts/release.sh --e2e
@@ -65,6 +73,13 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add src/core/models.json
+          git add src/core/models.json src/manifest.json package.json package-lock.json README.md dist/
           git commit -m 'Update the built-in model list' -m 'From the models endpoints of Anthropic and OpenAI (scheduled workflow).'
           git push origin HEAD:main
+
+      # A push using GITHUB_TOKEN does not trigger another push workflow.
+      - name: Run the release pipeline
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main
