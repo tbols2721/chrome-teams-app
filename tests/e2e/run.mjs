@@ -405,6 +405,9 @@ try {
   await aliasInput.fill('Reviewer');
   await aliasInput.blur();
   await poll(() => local('settings'), (value) => value?.aliases?.['Blake Rivers'] === 'Reviewer', 'the original test alias is restored');
+  // The later notes test expects the original Word format's text preview.
+  await panel.getByLabel('Export format').selectOption('docx');
+  await poll(() => local('settings'), (value) => value?.defaultFormat === 'docx', 'the original export format is restored');
   step('WebVTT downloads and reimports the exact escaped speaker alias and millisecond times, with redaction and no AI calls');
 
   // The recap captures above are in Saved meetings. The meeting steps count from an empty library.
