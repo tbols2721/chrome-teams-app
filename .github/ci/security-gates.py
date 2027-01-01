@@ -82,6 +82,56 @@ def severity_for(rule):
     return severity
 
 
+def checked_level(level):
+    require(isinstance(level,str) and level in {"none","note","warning","error"},
+            "invalid SARIF level")
+    return level
+
+
+def effective_level(run, result, rule):
+    """SARIF 2.1.0 §3.27.10: explicit, invocation override, descriptor default, warning."""
+    kind=result.get("kind","fail")
+    require(isinstance(kind,str) and kind in {"fail","pass","open","informational","notApplicable","review"},
+            "invalid SARIF result kind")
+    if "level" in result:
+        level=checked_level(result["level"])
+        # Incorrect kind/level combinations are malformed; never let an error
+        # masquerade as a successful or inapplicable result.
+        require((kind=="fail" and level!="none") or (kind!="fail" and level=="none"),
+                "inconsistent SARIF result kind and level")
+        return level
+    if kind!="fail":
+        return "none"
+    # A provenance index explicitly ties this result to its invocation.
+    invocation_index=index_value(result.get("provenance",{}).get("invocationIndex",-1))
+    if invocation_index is not None:
+        invocations=run.get("invocations",[])
+        require(isinstance(invocations,list) and invocation_index<len(invocations),
+                "invalid SARIF invocation index")
+        inv=invocations[invocation_index]
+        overrides=inv.get("ruleConfigurationOverrides",[])
+        require(isinstance(overrides,list),"invalid SARIF configuration overrides")
+        matched=[]
+        for override in overrides:
+            target=rule_for(run["tool"],{"rule":override["descriptor"]})
+            config=override["configuration"]
+            require(isinstance(config,dict),"invalid SARIF rule configuration")
+            if "level" in config:
+                checked_level(config["level"])
+            if target is rule:
+                matched.append(config)
+        require(len(matched)<=1,"ambiguous SARIF configuration override")
+        if matched and "level" in matched[0]:
+            level=checked_level(matched[0]["level"])
+            require(level!="none","invalid failing-result override level")
+            return level
+    default=rule.get("defaultConfiguration",{})
+    require(isinstance(default,dict),"invalid SARIF default configuration")
+    level=checked_level(default.get("level","warning"))
+    require(level!="none","invalid failing-result default level")
+    return level
+
+
 def sarif(folder):
     reports = sorted(folder.rglob("*.sarif"))
     require(reports, "missing CodeQL SARIF")
@@ -108,7 +158,7 @@ def sarif(folder):
                 tags=rule.get("properties",{}).get("tags",[])
                 require(severity is not None or "security" not in tags, "missing severity for security result")
                 # Error-level results always block; pass/notApplicable cannot conceal an error.
-                level=result.get("level")
+                level=effective_level(run,result,rule)
                 if result.get("kind") in {"pass","notApplicable"} and level != "error":
                     continue
                 result_count += 1
