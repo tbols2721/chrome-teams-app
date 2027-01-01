@@ -13,7 +13,7 @@ import {
 } from "../chunks/chunk-LVFZBK2G.js";
 import {
   loadProjects
-} from "../chunks/chunk-5LGDL4BO.js";
+} from "../chunks/chunk-ZEQ67VPU.js";
 import {
   clear,
   el
@@ -28,7 +28,7 @@ import {
   providerAllowed,
   saveSettings,
   send
-} from "../chunks/chunk-ZGT3CCAX.js";
+} from "../chunks/chunk-OCSFBOXN.js";
 import "../chunks/chunk-R4M45X7O.js";
 import {
   MAX_PROJECT_CONTEXT,

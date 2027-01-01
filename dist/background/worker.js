@@ -21,7 +21,7 @@ import {
   serial,
   snapshotFor,
   writeTranscriptNow
-} from "../chunks/chunk-5LGDL4BO.js";
+} from "../chunks/chunk-ZEQ67VPU.js";
 import {
   NO_FRAME_STATE,
   libraryOn,
@@ -29,7 +29,7 @@ import {
   loadSettings,
   networkCaptureOn,
   onStoreChanged
-} from "../chunks/chunk-ZGT3CCAX.js";
+} from "../chunks/chunk-OCSFBOXN.js";
 import {
   retentionDays
 } from "../chunks/chunk-HICVFTOT.js";

@@ -79,6 +79,29 @@ describe('caption exporters', () => {
     expect(parseVtt(output)[0]?.speaker).toBe(row.speaker);
     expect(parseVtt(output)[0]?.text).toBe(row.text);
   });
+  it('encodes every forbidden NOTE arrow and literal CR/LF without creating another cue', () => {
+    const row: RawRow = { key: 'test', index: 0, speaker: 'Alias & <Lab>', timestamp: '0:01', text: 'One\rTwo & <cue>' };
+    const sample = buildTranscript([row], {
+      meeting: { title: 'Title ---> -->> & <x>\r\n\r00:00:04.000 --> 00:00:05.000', host: 'example.invalid' }, method: 'import', adapter: 'test',
+    });
+    const output = getExporter('vtt').render(sample, OPTIONS) as string;
+    const note = output.split('\n')[2]!;
+    expect(note).toContain('---&gt; --&gt;&gt; &amp; &lt;x&gt;');
+    expect(note).not.toContain('-->');
+    expect(output).not.toContain('\r');
+    expect(parseVtt(output)).toHaveLength(1);
+    expect(parseVtt(output)[0]?.text).toBe('One Two & <cue>');
+  });
+  it('keeps decoded cue markup harmless in rendered HTML', () => {
+    const [row] = parseVtt('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v &lt;Alias&gt;>&lt;script&gt;synthetic&lt;/script&gt;</v>');
+    const sample = buildTranscript([row!], {
+      meeting: { title: 'Fixture', host: 'example.invalid' }, method: 'import', adapter: 'test',
+    });
+    const output = getExporter('html').render(sample, OPTIONS) as string;
+    expect(output).toContain('&lt;Alias&gt;');
+    expect(output).toContain('&lt;script&gt;synthetic&lt;/script&gt;');
+    expect(output).not.toContain('<script>');
+  });
   it('writes SRT with comma decimals and cue numbers from 1', () => {
     const blocks = text('srt').trim().split('\n\n');
     expect(blocks).toHaveLength(3);

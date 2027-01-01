@@ -19,7 +19,7 @@ import {
   recordBytes,
   saveAnnotations,
   withShotImages
-} from "../chunks/chunk-5LGDL4BO.js";
+} from "../chunks/chunk-ZEQ67VPU.js";
 import {
   clear,
   el
@@ -54,7 +54,7 @@ import {
   shotCaption,
   speakerStats,
   textRedactor
-} from "../chunks/chunk-ZGT3CCAX.js";
+} from "../chunks/chunk-OCSFBOXN.js";
 import {
   LINE_ACTIONS,
   QUICK_ACTIONS,
@@ -1542,6 +1542,25 @@ var CUE_TIME_RE = /^\s*((?:\d+:)?\d+:\d+[.,]\d+)\s+-->\s+((?:\d+:)?\d+:\d+[.,]\d
 function decodeEntities(text) {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
 }
+function cueText(payload) {
+  const chunks = [];
+  let cursor = 0;
+  while (cursor < payload.length) {
+    const open = payload.indexOf("<", cursor);
+    if (open < 0) {
+      chunks.push(payload.slice(cursor));
+      break;
+    }
+    const close = payload.indexOf(">", open + 1);
+    if (close < 0) {
+      chunks.push(payload.slice(cursor));
+      break;
+    }
+    chunks.push(payload.slice(cursor, open));
+    cursor = close + 1;
+  }
+  return decodeEntities(chunks.join("")).trim();
+}
 function parseVtt(source) {
   const rows = [];
   const text = source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -1558,7 +1577,7 @@ function parseVtt(source) {
     const payload = lines.slice(timeIndex + 1).join(" ");
     const voice = /<v(?:\.[^\s>]*)?\s+([^>]+)>/.exec(payload);
     const speaker = voice ? decodeEntities(voice[1] ?? "").trim() : null;
-    const spoken = decodeEntities(payload.replace(/<[^>]*>/g, "")).trim();
+    const spoken = cueText(payload);
     if (!spoken) continue;
     rows.push({
       key: `vtt-${rows.length}`,

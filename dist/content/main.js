@@ -268,10 +268,10 @@
     return cues;
   }
   function escapeVtt(text) {
-    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r?\n/g, " ");
+    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, " ");
   }
   function renderVtt(transcript) {
-    const title = transcript.meeting.title.replace(/-->/g, "->").replace(/\r?\n/g, " ");
+    const title = escapeVtt(transcript.meeting.title);
     const parts = ["WEBVTT", "", `NOTE ${title}`, ""];
     toCues(transcript).forEach((cue, index) => {
       const voice = escapeVtt(cue.speaker.replace(/[\r\n]+/g, " ").trim());
@@ -1379,6 +1379,25 @@ ${parts.join("\n")}
   function decodeEntities(text) {
     return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
   }
+  function cueText(payload) {
+    const chunks = [];
+    let cursor = 0;
+    while (cursor < payload.length) {
+      const open = payload.indexOf("<", cursor);
+      if (open < 0) {
+        chunks.push(payload.slice(cursor));
+        break;
+      }
+      const close = payload.indexOf(">", open + 1);
+      if (close < 0) {
+        chunks.push(payload.slice(cursor));
+        break;
+      }
+      chunks.push(payload.slice(cursor, open));
+      cursor = close + 1;
+    }
+    return decodeEntities(chunks.join("")).trim();
+  }
   function parseVtt(source) {
     const rows = [];
     const text = source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -1395,7 +1414,7 @@ ${parts.join("\n")}
       const payload = lines.slice(timeIndex + 1).join(" ");
       const voice = /<v(?:\.[^\s>]*)?\s+([^>]+)>/.exec(payload);
       const speaker = voice ? decodeEntities(voice[1] ?? "").trim() : null;
-      const spoken = decodeEntities(payload.replace(/<[^>]*>/g, "")).trim();
+      const spoken = cueText(payload);
       if (!spoken) continue;
       rows.push({
         key: `vtt-${rows.length}`,

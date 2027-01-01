@@ -28,10 +28,10 @@ function toCues(transcript) {
   return cues;
 }
 function escapeVtt(text) {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r?\n/g, " ");
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, " ");
 }
 function renderVtt(transcript) {
-  const title = transcript.meeting.title.replace(/-->/g, "->").replace(/\r?\n/g, " ");
+  const title = escapeVtt(transcript.meeting.title);
   const parts = ["WEBVTT", "", `NOTE ${title}`, ""];
   toCues(transcript).forEach((cue, index) => {
     const voice = escapeVtt(cue.speaker.replace(/[\r\n]+/g, " ").trim());
