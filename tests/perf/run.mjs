@@ -7,14 +7,22 @@
 // All text is synthetic.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const dist = path.join(root, 'dist');
+// The benchmark supplies an existing long recording on the *same* live document.
+// Delay only the fixture's automatic injection, then start the unmodified production
+// content script after the real worker has acknowledged the bounded, scoped save.
+const dist = mkdtempSync(path.join(tmpdir(), 'recap-perf-extension-'));
+cpSync(path.join(root, 'dist'), dist, { recursive: true });
+const manifestPath = path.join(dist, 'manifest.json');
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+for (const script of manifest.content_scripts) script.exclude_matches = [...(script.exclude_matches ?? []), 'https://teams.microsoft.com/meeting*'];
+writeFileSync(manifestPath, JSON.stringify(manifest));
 const fixtures = path.join(root, 'tests/fixtures');
 const executablePath = process.env.CHROME ?? '/usr/bin/google-chrome';
 const args = process.argv.slice(2);
@@ -231,7 +239,7 @@ try {
   //    then new caption lines arrive. The side panel follows the meeting tab.
   const meeting = await context.newPage();
   watch(meeting);
-  await meeting.goto('https://teams.microsoft.com/chat');
+  await meeting.goto('https://teams.microsoft.com/meeting?lines=100000&step=40');
   const tabId = await worker.evaluate(async (target) => (await chrome.tabs.query({})).find((tab) => tab.url === target)?.id, meeting.url());
   await worker.evaluate(
     async ({ tabId, count, speakers }) => {
@@ -242,16 +250,19 @@ try {
         const at = startedAt + index * 3500;
         lines.push({ id: index + 1, speaker: speakers[index % speakers.length], text: `Restored line ${index + 1} about the budget and the plan of the pilot.`, firstSeen: at, lastChange: at + 2000 });
       }
-      await chrome.storage.session.set({
-        [`captions:${tabId}:0`]: { version: 1, startedAt, updatedAt: now, title: 'Long weekly sync', paused: false, hadPause: false, lines },
+      const snapshot = { version: 1, startedAt, updatedAt: now, title: 'Long weekly sync', paused: false, hadPause: false, lines };
+      const [result] = await chrome.scripting.executeScript({
+        target: { tabId }, args: [snapshot],
+        func: snapshot => chrome.runtime.sendMessage({ type: 'captions-save', snapshot }),
       });
+      if (!result.result?.ok) throw new Error('The current meeting document did not accept its recording.');
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content/main.js'] });
     },
     { tabId, count: LONG, speakers: SPEAKERS },
   );
   const livePanel = await context.newPage();
   watch(livePanel);
   await livePanel.goto(panelUrl);
-  await meeting.goto('https://teams.microsoft.com/meeting?lines=100000&step=40');
   await meeting.bringToFront();
   // The count of all lines (the list has only the newest ones).
   const lineCount = () => livePanel.evaluate(() => Number((document.querySelector('.line-count')?.textContent ?? '').match(/^(\d+) lines/)?.[1] ?? 0));
