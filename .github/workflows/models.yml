@@ -1,8 +1,9 @@
 # Each week: read the model lists of Anthropic and OpenAI and update the
 # built-in list of the extension (src/core/models.json). When a list changed,
-# the type check, the tests, the build, and the browser test run, then the
-# change is committed to main and the Build workflow publishes its new version. (Users can also get
-# new models at once with "Refresh the model list" in Options.)
+# the type check, tests, build, and browser test run. Every required Actions
+# check then passes on a temporary candidate branch before the exact commit
+# reaches main. Build publishes its new version. Users can also get new models
+# at once with "Refresh the model list" in Options.
 #
 # Needs the repository secrets ANTHROPIC_API_KEY and OPENAI_API_KEY. A missing
 # key skips that provider. Listing models costs nothing.
@@ -97,10 +98,11 @@ jobs:
     needs: update
     if: github.repository_id == '1500809753' && github.ref == 'refs/heads/main' && needs.update.outputs.changed == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 55
     permissions:
       contents: write
       actions: write
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -116,15 +118,7 @@ jobs:
           git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m 'Update the built-in model list'
-      - name: Fast-forward main and trigger one gated release workflow
+      - name: Verify candidate Actions checks, fast-forward main, and trigger gated release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          current_main() { gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha; }
-          test "$(current_main)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$GITHUB_SHA"
-          git -c core.hooksPath=/dev/null -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
-          test "$(current_main)" = "$(git rev-parse HEAD)"
-          # A push with GITHUB_TOKEN does not itself trigger Build.
-          gh workflow run build.yml --ref main
+        run: python3 -I -B .github/ci/verify-candidate.py

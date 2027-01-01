@@ -115,7 +115,9 @@ jobs:
       - name: Audit production and development dependencies
         run: npm audit --audit-level=high --registry=https://registry.npmjs.org
       - name: Self-test policy gates
-        run: python3 .github/ci/test-security-gates.py
+        run: |
+          python3 .github/ci/test-security-gates.py
+          python3 -I -B .github/ci/test-verify-candidate.py
 
   static:
     name: CodeQL source analysis
