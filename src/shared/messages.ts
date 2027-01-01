@@ -80,8 +80,8 @@ export type WorkerRequest =
   /** Takes a screenshot of the shared content of the tab (from the side panel). */
   | { type: 'screenshot'; tabId?: number }
   /** Content script: stores the image of a new screenshot. */
-  | { type: 'screenshot-save'; id: string; image: string; takenAt: number }
-  | { type: 'screenshot-delete'; ids: string[] }
+  | { type: 'screenshot-save'; id: string; image: string; takenAt: number; meeting: string }
+  | { type: 'screenshot-delete'; id: string; receipt: string; meeting: string }
   /** Saves a meeting to the library. "ended" is true when the meeting is over. */
   /** replaces: the id of an earlier capture of the same recap (see recapToReplace). */
   | { type: 'library-save'; model: Transcript; ended?: boolean; replaces?: string }

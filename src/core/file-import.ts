@@ -3,11 +3,13 @@
 import { buildTranscript, SCHEMA_VERSION, type Transcript, type RawRow } from './model';
 import { parseStreamJson, parseVtt } from './parsers';
 import { MAX_PARTICIPANTS, sanitizeParticipants } from './participants';
+import { MAX_FIELD, recordBytes } from './record-limits';
 import { MAX_SCREENSHOTS } from './screenshots';
 
 export const IMPORT_BYTES = 2 * 1024 * 1024;
 export const IMPORT_ROWS = 5000;
-const LINE = 16384;
+export class ImportFieldLimit extends Error {}
+const LINE = MAX_FIELD;
 const LABEL = 512;
 const LIST = 500;
 
@@ -21,7 +23,8 @@ function array(v: unknown, max: number): unknown[] {
   return v;
 }
 function str(v: unknown, max: number): string {
-  if (typeof v !== 'string' || v.length > max) reject();
+  if (typeof v !== 'string') reject();
+  if (v.length > max) throw new ImportFieldLimit(`A text field exceeds its ${max.toLocaleString('en-US')}-character limit. Shorten it and import the file again. Nothing was imported.`);
   return v;
 }
 function strings(v: unknown, max: number, size: number): string[] {
@@ -72,7 +75,7 @@ function native(value: Record<string, unknown>): Transcript {
       capturedAt: new Date().toISOString(), complete: c.complete, warnings: strings(c.warnings, LIST, LINE) },
     segments, speakers, notes: strings(value.notes, LIST, LINE), tasks: strings(value.tasks, LIST, LINE),
     ...(people.length ? { participants: sanitizeParticipants(people) } : {}),
-    ...(value.meetingNotes !== undefined ? { meetingNotes: str(value.meetingNotes, 65536) } : {}),
+    ...(value.meetingNotes !== undefined ? { meetingNotes: str(value.meetingNotes, LINE) } : {}),
   };
 }
 
@@ -91,11 +94,11 @@ function fromRows(rows: RawRow[] | null, name: string, adapter: string): Transcr
 }
 
 /** Importers are intentionally separate from isTranscript, which also reads trusted worker/storage models. */
-export function parseTranscriptFile(text: string, name: string): Transcript | null {
+function parseFile(text: string, name: string): Transcript | null {
   if (text.length > IMPORT_BYTES || new TextEncoder().encode(text).length > IMPORT_BYTES) reject();
   if (/^\uFEFF?WEBVTT/.test(text)) {
     const blocks = text.replace(/\r\n?/g, '\n').split(/\n{2,}/, IMPORT_ROWS + 4);
-    if (blocks.length > IMPORT_ROWS + 2 || blocks.some(block => block.length > LINE)) reject();
+    if (blocks.length > IMPORT_ROWS + 2 || blocks.some(block => block.length > LINE + 1024)) reject();
     return fromRows(parseVtt(text), name, 'vtt-file');
   }
   const src = object(JSON.parse(text));
@@ -109,6 +112,12 @@ export function parseTranscriptFile(text: string, name: string): Transcript | nu
     }
   }
   return fromRows(parseStreamJson(src), name, 'json-file');
+}
+
+export function parseTranscriptFile(text: string, name: string): Transcript | null {
+  const model = parseFile(text, name);
+  if (model && recordBytes(model) === null) reject();
+  return model;
 }
 
 export async function readTranscriptFile(file: Pick<File, 'size'|'name'|'text'>): Promise<Transcript | null> {

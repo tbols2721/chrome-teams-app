@@ -14,7 +14,7 @@ import { NO_FILTER, ownAlias, speakerStats, type ViewFilter } from '../core/tran
 import { copyText, downloadRendered } from '../shared/actions';
 import { clear, el } from '../shared/dom';
 import { send, type CaptureResponse } from '../shared/messages';
-import { imageFormat, withShotImages } from '../shared/screenshots';
+import { imageFormat, SHOT_NOTICE, withShotImages } from '../shared/screenshots';
 import { currentAnnotations } from './annotations';
 import { setBusy } from './capture';
 import { adoptFresh } from './source';
@@ -309,12 +309,12 @@ async function runExport(action: 'copy' | 'download'): Promise<void> {
   }
   if (action === 'download') {
     // Word and Web page show the screenshots: their images load only for the file.
-    const file =
-      imageFormat(rendered.format) && prepared.transcript.screenshots?.length
-        ? renderExport(await withShotImages(prepared.transcript), rendered.format, state.settings)
-        : rendered;
+    const images = state.settings.screenshots && imageFormat(rendered.format) && prepared.transcript.screenshots?.length
+      ? await withShotImages(prepared.transcript) : null;
+    const file = images ? renderExport(images, rendered.format, state.settings) : rendered;
+    const omitted = images && (images.screenshots?.length ?? 0) < (prepared.transcript.screenshots?.length ?? 0);
     downloadRendered(file);
-    setStatus(`Saved ${file.filename}.`, 'good');
+    setStatus(`Saved ${file.filename}.${omitted ? ' ' + SHOT_NOTICE : ''}`, 'good');
     return;
   }
   if (state.policy.clipboardDisabled || rendered.binary) return;

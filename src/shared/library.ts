@@ -3,7 +3,7 @@
 // The side panel writes the bookmarks and notes of the meeting it shows.
 
 import { recordBytes, MAX_LIBRARY_ENTRIES, MAX_LOCAL_BYTES } from './capture-boundary';
-import { deleteShotsNow, pruneShotsNow, shotIds } from './screenshots';
+import { deleteOwnedShotsNow, pruneShotsNow, shotIds } from './screenshots';
 import { isTranscript, type Transcript } from '../core/model';
 import {
   annotationsKey,
@@ -134,6 +134,18 @@ export async function deleteProjectNow(id: string): Promise<void> {
   await chrome.storage.local.set({ [PROJECTS_KEY]: projects, [LIBRARY_INDEX_KEY]: index });
 }
 
+/** Legacy indexes omitted shot IDs. Count those references too, without loading images. */
+async function retainedShots(entries: LibraryEntry[]): Promise<Set<string>> {
+  const {used, unknown} = shotsInUse(entries);
+  for (const id of unknown) for (const shot of shotIds(await loadItem(id))) used.add(shot);
+  return used;
+}
+
+export async function deleteMeetingShotNow(meeting: string, ref: { id: string; receipt: string }): Promise<boolean> {
+  const other = (await loadIndex()).filter(entry => entry.id !== meeting);
+  return deleteOwnedShotsNow([ref], meeting, await retainedShots(other));
+}
+
 /**
  * Worker only, inside serial(). Deletes meetings with their bookmarks and
  * notes. "remember" keeps a recording that a tab still has from coming back.
@@ -141,11 +153,17 @@ export async function deleteProjectNow(id: string): Promise<void> {
 export async function deleteEntriesNow(ids: string[], remember: boolean): Promise<void> {
   if (ids.length === 0) return;
   const drop = new Set(ids);
-  const index = (await loadIndex()).filter((item) => !drop.has(item.id));
-  // The screenshot images of the meetings go with them.
-  const { used, unknown } = shotsInUse((await loadIndex()).filter((item) => drop.has(item.id)));
-  const items = unknown.length > 0 ? await chrome.storage.local.get(unknown.map(libraryItemKey)) : {};
-  await deleteShotsNow([...used, ...Object.values(items).flatMap((item) => shotIds(isTranscript(item) ? item : null))]);
+  const all = await loadIndex();
+  const index = all.filter(item => !drop.has(item.id));
+  const removed = all.filter(item => drop.has(item.id) && (!item.shots || item.shots.length));
+  if (removed.length) {
+    const retained = await retainedShots(index);
+    // An old meeting cannot authorize a delete by copying another meeting's ID.
+    for (const entry of removed) {
+      const shots = (await loadItem(entry.id))?.screenshots ?? [];
+      await deleteOwnedShotsNow(shots, entry.id, retained);
+    }
+  }
   await chrome.storage.local.remove(ids.flatMap((id) => [libraryItemKey(id), annotationsKey(id), chatKey(id)]));
   await chrome.storage.local.set({ [LIBRARY_INDEX_KEY]: index });
   if (remember) {

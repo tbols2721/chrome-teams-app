@@ -6,6 +6,7 @@ import { libraryOn, networkCaptureOn } from '../core/settings';
 import { retentionDays } from '../core/library';
 import {
   deleteEntriesNow,
+  deleteMeetingShotNow,
   deleteProjectNow,
   moveEntriesNow,
   pruneLibraryNow,
@@ -31,7 +32,7 @@ import {
   type WorkerRequest,
 } from '../shared/messages';
 import { loadPolicy, loadSettings, onStoreChanged } from '../shared/store';
-import { deleteShotsNow, saveShotNow } from '../shared/screenshots';
+import { saveShotNow } from '../shared/screenshots';
 
 const STATIC_HOSTS = ['https://teams.microsoft.com/*', 'https://teams.cloud.microsoft/*'];
 const CONTENT_SCRIPT_ID = 'recap-export-content-optional';
@@ -284,12 +285,12 @@ async function handle(message: WorkerRequest, sender: chrome.runtime.MessageSend
     case 'screenshot-save': {
       if ((await loadPolicy()).screenshotsDisabled) return { ok: false };
       const { id, image, takenAt } = message;
-      return { ok: await serial(() => saveShotNow(id, image, takenAt)) };
+      if (!scope) return { ok: false };
+      const receipt = await serial(() => saveShotNow(id, image, takenAt, message.meeting));
+      return { ok: !!receipt, receipt };
     }
     case 'screenshot-delete': {
-      const ids = message.ids.filter((id) => typeof id === 'string');
-      await serial(() => deleteShotsNow(ids));
-      return { ok: true };
+      return { ok: await serial(() => deleteMeetingShotNow(message.meeting, message)) };
     }
     case 'library-delete': {
       const ids = message.ids.filter((id) => typeof id === 'string');

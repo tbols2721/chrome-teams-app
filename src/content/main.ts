@@ -42,8 +42,8 @@ import { captionAreaPresent, inCall, turnOnCaptions } from './meeting';
 import { readMeetingMeta } from './meta';
 import { mergeParticipants, sanitizeParticipants, type Participant } from '../core/participants';
 import { readParticipants } from './roster';
-import { imageFormat, withShotImages } from '../shared/screenshots';
-import { AUTO_CHANGE, imageDifference, isBlank, MAX_SCREENSHOTS, newShotId, sanitizeScreenshots, withOffsets, type Screenshot } from '../core/screenshots';
+import { imageFormat, SHOT_NOTICE, withShotImages } from '../shared/screenshots';
+import { AUTO_CHANGE, imageDifference, isBlank, MAX_SCREENSHOTS, newShotId, shotMeeting, sanitizeScreenshots, withOffsets, type Screenshot } from '../core/screenshots';
 import { findShare, frameSignature, grabFrame, type FoundShare } from './share';
 import { Widget } from './widget';
 
@@ -603,7 +603,7 @@ function captionModel(snapshot?: CaptionSnapshot): Transcript {
     adapter: 'live-captions',
     warnings,
     complete: !source.hitLimit,
-    ...(start > 0 ? { recordingId: `rec-${start}` } : {}),
+    recordingId: shotMeeting(start, snapshot ? sanitizeScreenshots(snapshot.screenshots) : shots),
   }), people, pictures);
 }
 
@@ -633,9 +633,12 @@ async function takeScreenshot(trigger: 'manual' | 'auto', found: FoundShare | nu
   try {
     const takenAt = Date.now();
     const id = newShotId(takenAt);
-    const saved = await send<{ ok: boolean }>({ type: 'screenshot-save', id, image: frame.image, takenAt });
-    if (!saved?.ok) return { ok: false, error: 'The screenshot was not saved. The browser storage can be full, or your organization disabled screenshots.' };
-    shots = [...shots, { id, takenAt, offsetMs: null, width: frame.width, height: frame.height, trigger, ...(found.sharer ? { sharer: found.sharer } : {}) }];
+    const priorShots = shots;
+    const meeting = shotMeeting(recorder.startTime, shots, takenAt)!;
+    const saved = await send<{ ok: boolean; receipt?: string }>({ type: 'screenshot-save', id, image: frame.image, takenAt, meeting });
+    if (!saved?.ok || !saved.receipt) return { ok: false, error: 'The screenshot was not saved. The browser storage can be full, or your organization disabled screenshots.' };
+    if (shots !== priorShots) return { ok: false, error: 'The meeting changed before the screenshot was saved.' };
+    shots = [...shots, { id, receipt: saved.receipt, takenAt, offsetMs: null, width: frame.width, height: frame.height, trigger, ...(found.sharer ? { sharer: found.sharer } : {}) }];
     lastShotSignature = frameSignature(found.source);
     if (trigger === 'auto') lastAutoShotAt = takenAt;
     const what = trigger === 'auto' ? 'Automatic screenshot' : 'Screenshot';
@@ -863,7 +866,8 @@ async function runQuick(action: QuickAction, source?: () => Transcript): Promise
     const withImages = action === 'download' && imageFormat(format) ? await withShotImages(prepared.transcript) : prepared.transcript;
     if (route !== location.href) return;
     const rendered = renderExport(withImages, format, settings);
-    const suffix = model.capture.complete ? '' : ' The transcript is not complete.';
+    const omitted = settings.screenshots && (withImages.screenshots?.length ?? 0) < (prepared.transcript.screenshots?.length ?? 0);
+    const suffix = (model.capture.complete ? '' : ' The transcript is not complete.') + (omitted ? ' ' + SHOT_NOTICE : '');
     const label = getExporter(format).label;
 
     if (action === 'download') {

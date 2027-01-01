@@ -15,9 +15,10 @@ const gallery = new ScreenshotsView({
     const segment = model?.segments.find((item) => item.startMs !== null && item.startMs >= offsetMs) ?? model?.segments.at(-1);
     if (segment) revealLine(segmentKey(segment));
   },
-  remove: async (id) => {
-    await send({ type: 'screenshot-delete', ids: [id] });
-    setStatus('The screenshot is deleted.', 'good');
+  remove: async (id, receipt, meeting) => {
+    const result = await send<{ok: boolean}>({ type: 'screenshot-delete', id, receipt, meeting });
+    if (result?.ok) setStatus('The screenshot is deleted.', 'good');
+    else setStatus('The screenshot was not deleted. Another meeting may still reference it.', 'error');
   },
   setAuto: (auto) => {
     void persist({ autoScreenshots: auto });

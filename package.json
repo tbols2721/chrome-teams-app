@@ -18,10 +18,11 @@
   "devDependencies": {
     "@types/chrome": "^0.0.300",
     "esbuild": "^0.25.0",
-    "jsdom": "^26.0.0",
+    "jsdom": "^27.1.0",
     "playwright-core": "^1.50.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",

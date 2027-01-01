@@ -449,6 +449,16 @@ When someone shares a screen, a window, or a presentation in a meeting, the exte
 a screenshot of **only the shared content**: no Teams controls, no camera tiles, no other
 windows. Each screenshot goes into the transcript at its time.
 
+New screenshots have a local capture receipt. Only their recording can display or
+export them. Older saved records did not prove which meeting owned an image.
+Their images stay in local storage while referenced, but do not appear in the
+gallery or in Word and Web page exports. Deleting one meeting does not remove
+an image still referenced by another. JSON files do not carry capture receipts.
+
+Imported text fields must also fit the saved-meeting limit (8,192 characters per
+line or notes field; names and labels have shorter limits). The extension rejects
+an oversized import rather than truncating it or replacing the open meeting.
+
 ### Take a screenshot
 
 - **Screenshot** in the side panel, **Screenshot** on the page control, or `Alt+Shift+S`.

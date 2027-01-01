@@ -4,6 +4,7 @@ import { IMPORT_BYTES, IMPORT_ROWS, parseTranscriptFile, readTranscriptFile } fr
 import { renderCsv, renderJson } from '../../src/core/exporters/data';
 import { renderHtml } from '../../src/core/exporters/html';
 import { transcriptId } from '../../src/core/library';
+import { MAX_FIELD, recordBytes } from '../../src/core/record-limits';
 import { withShotImages } from '../../src/shared/screenshots';
 
 const model = buildTranscript([{key:'line',index:0,speaker:'Avery',text:'Project note',timestamp:null,startMs:100,endMs:200}],
@@ -40,6 +41,22 @@ describe('portable transcript files', () => {
     expect(() => parseTranscriptFile('WEBVTT\n\n'+Array(IMPORT_ROWS + 1).fill(cue).join('\n\n'),'vtt')).toThrow();
     expect(() => file({...native,notes:['a'.repeat(16385)]})).toThrow();
     expect(() => file({...native,speakers:[{id:'s1',name:{}}]})).toThrow();
+  });
+  it('accepts and can persist each field at its shared limit, then rejects rather than truncating', () => {
+    const text = 'x'.repeat(MAX_FIELD);
+    for (const value of [text, text+'x']) {
+      const fixtures = [
+        () => file({...native,meetingNotes:value}),
+        () => file({...native,segments:[{...model.segments[0],text:value}]}),
+        () => file({...native,notes:[value]}),
+        () => file({entries:[{text:value,speakerDisplayName:'Avery',startOffset:0}]}),
+        () => parseTranscriptFile('WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n'+value,'fixture'),
+      ];
+      for (const parse of fixtures) {
+        if (value.length > MAX_FIELD) expect(parse).toThrow(/8,192-character limit/);
+        else {const m = parse(); expect(m).not.toBeNull(); expect(recordBytes(m)).not.toBeNull();}
+      }
+    }
   });
   it('keeps the largest supported number of native transcript lines intact', () => {
     expect(file({...native,segments:Array(IMPORT_ROWS).fill(model.segments[0])}).segments.at(-1)?.i).toBe(IMPORT_ROWS-1);

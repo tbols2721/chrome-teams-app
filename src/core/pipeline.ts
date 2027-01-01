@@ -38,6 +38,10 @@ export function prepare(
   const result = applyRedaction(transcript, redactionRules(settings, policy));
   if (policy.participantsDisabled) delete result.transcript.participants;
   if (policy.screenshotsDisabled) delete result.transcript.screenshots;
+  else if (result.transcript.screenshots) {
+    // Inline bytes in historical records are not evidence of a local capture.
+    result.transcript.screenshots = result.transcript.screenshots.map(({ data: _inline, ...ref }) => ref);
+  }
   return { transcript: result.transcript, redactions: result.count, invalidPatterns: result.invalid };
 }
 

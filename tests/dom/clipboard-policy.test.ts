@@ -4,11 +4,12 @@ import { copyText } from '../../src/shared/actions';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe('clipboard capability', () => {
-  function setup() {
+  function setup(protocol = 'chrome-extension:') {
     const get = vi.fn();
     const writeText = vi.fn();
     const execCommand = vi.fn(() => true);
     vi.stubGlobal('chrome', { storage: { managed: { get } } });
+    vi.stubGlobal('location', { protocol });
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand });
     return { get, writeText, execCommand };
@@ -28,7 +29,14 @@ describe('clipboard capability', () => {
     writeText.mockRejectedValueOnce(new Error('unsupported'));
     expect(await copyText('fixture')).toBe(false); expect(execCommand).not.toHaveBeenCalled();
   });
-  it('allows both normal paths when policy permits copying', async () => {
+  it('does not use the legacy copy path in a site document', async () => {
+    const { get, writeText, execCommand } = setup('https:');
+    get.mockResolvedValue({});
+    writeText.mockRejectedValueOnce(new Error('unsupported'));
+    expect(await copyText('fixture')).toBe(false);
+    expect(execCommand).not.toHaveBeenCalled();
+  });
+  it('allows both normal paths when policy permits copying in an extension page', async () => {
     const { get, writeText, execCommand } = setup();
     get.mockResolvedValue({});
     expect(await copyText('fixture')).toBe(true);

@@ -930,6 +930,14 @@ try {
   // The panel can hold an older, shorter copy (an earlier capture). Download takes the whole transcript again.
   const shareTab = await tabIdOf(shareMeeting);
   const fullCopy = await worker.evaluate(async (key) => (await chrome.storage.session.get(key))[key], `model:${shareTab}`);
+  // Upgrade path: an old file could have saved the same model ID and screenshot IDs.
+  // The gallery must clear even when switching between otherwise identical references.
+  const legacy = { ...fullCopy, screenshots: fullCopy.screenshots.map(({ receipt, ...ref }) => ref) };
+  await sharePanel.evaluate(([tabId, model]) => chrome.runtime.sendMessage({type:'set-model',tabId,model}), [shareTab,legacy]);
+  await sharePanel.getByText(/Older images without proof of capture/).waitFor();
+  assert.equal(await sharePanel.locator('.shot-thumb img').count(), 0);
+  assert.equal(await sharePanel.locator('dialog.shot-dialog img').getAttribute('src'), null);
+  assert.equal(typeof (await local(`shot:${legacy.screenshots[0].id}`)), 'string', 'legacy inspection did not erase the image');
   await sharePanel.evaluate(
     ([tabId, model]) => chrome.runtime.sendMessage({ type: 'set-model', tabId, model }),
     [shareTab, { ...fullCopy, segments: fullCopy.segments.slice(0, 1), capture: { ...fullCopy.capture, capturedAt: '2026-01-01T00:00:00.000Z' } }],

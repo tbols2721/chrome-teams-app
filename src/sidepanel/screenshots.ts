@@ -3,7 +3,9 @@
 // view, "Go to line", and Delete. The images come from chrome.storage.local.
 
 import type { Transcript } from '../core/model';
-import { shotCaption, shotKey, type Screenshot } from '../core/screenshots';
+import { shotCaption, type Screenshot } from '../core/screenshots';
+import { transcriptId } from '../core/library';
+import { SHOT_NOTICE, withShotImages } from '../shared/screenshots';
 import { formatShort } from '../core/time';
 import { clear, el } from '../shared/dom';
 
@@ -11,7 +13,7 @@ export interface ScreenshotDeps {
   /** Shows the line of the conversation at this time. */
   revealAt(offsetMs: number): void;
   /** Deletes the image of a screenshot. */
-  remove(id: string): Promise<void>;
+  remove(id: string, receipt: string, meeting: string): Promise<void>;
   /** Turns automatic screenshots on or off. */
   setAuto(on: boolean): void;
 }
@@ -66,25 +68,28 @@ export class ScreenshotsView {
   /** Shows the screenshots of a transcript. Only the ones with an image (not deleted). */
   async update(model: Transcript | null): Promise<void> {
     const shots = model?.screenshots ?? [];
-    const key = shots.map((shot) => `${shot.id}:${shot.offsetMs ?? ''}:${shot.sharer ?? ''}`).join('|');
+    const key = JSON.stringify([model?.capture.method, model?.capture.recordingId, model && transcriptId(model), shots.map(shot => [shot.id, shot.receipt, shot.offsetMs, shot.sharer])]);
     if (key === this.shown) return;
     this.shown = key;
     const token = ++this.load;
-    const stored = shots.length > 0 ? await chrome.storage.local.get(shots.map((shot) => shotKey(shot.id))) : {};
-    if (token !== this.load) return;
+    // Clear the previous selection (including the large view) before any async storage read.
     clear(this.grid);
-    let count = 0;
-    for (const shot of shots) {
-      const image = stored[shotKey(shot.id)];
-      if (typeof image !== 'string' || !image.startsWith('data:image/')) continue;
-      count += 1;
-      this.grid.append(this.card(shot, image, count, model));
-    }
-    this.title.textContent = count > 0 ? `Screenshots (${count})` : 'Screenshots';
-    this.empty.hidden = count > 0;
+    if (this.dialog.open) this.dialog.close();
+    this.large.removeAttribute('src');
+    this.large.alt = '';
+    this.largeCaption.textContent = '';
+    this.title.textContent = 'Screenshots';
+    this.empty.hidden = true;
+    const verified = model && shots.length ? (await withShotImages(model)).screenshots ?? [] : [];
+    if (token !== this.load) return;
+    for (const [i, shot] of verified.entries()) this.grid.append(this.card(shot, shot.data!, i + 1, model!));
+    if (verified.length) this.title.textContent = `Screenshots (${verified.length})`;
+    this.empty.textContent = verified.length < shots.length ? SHOT_NOTICE :
+      'No screenshots yet. When someone shares, select Screenshot (Alt+Shift+S), or turn on automatic screenshots.';
+    this.empty.hidden = verified.length > 0 && verified.length === shots.length;
   }
 
-  private card(shot: Screenshot, image: string, n: number, model: Transcript | null): HTMLElement {
+  private card(shot: Screenshot, image: string, n: number, model: Transcript): HTMLElement {
     const caption = shotCaption(shot, formatShort);
     const clock = clockTime(shot);
     const label = `${n}. ${caption}${clock ? ` (${clock})` : ''}`;
@@ -119,7 +124,9 @@ export class ScreenshotsView {
         return;
       }
       this.shown = '';
-      void this.deps.remove(shot.id).then(() => this.update(model));
+      void this.deps.remove(shot.id, shot.receipt!, transcriptId(model)).then(() => {
+        if (this.shown === '') void this.update(model);
+      });
     });
     actions.push(remove);
     return el('div', { class: 'shot', attrs: { role: 'listitem' } }, [

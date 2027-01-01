@@ -2,7 +2,7 @@
 // capture buttons (capture, search the page, import a file, stop, screenshot,
 // new meeting), the progress of a capture, and the warnings.
 
-import { readTranscriptFile } from '../core/file-import';
+import { ImportFieldLimit, readTranscriptFile } from '../core/file-import';
 import { libraryOn } from '../core/settings';
 import { formatDuration } from '../core/time';
 import { clear, el } from '../shared/dom';
@@ -154,8 +154,8 @@ async function importFile(file: File): Promise<void> {
     setModel(next);
     if (state.tabId !== null) void send({ type: 'set-model', tabId: state.tabId, model: next });
     setStatus(`Imported ${next.segments.length} lines from ${file.name}.`, 'good');
-  } catch {
-    setStatus('Cannot import this transcript. Use a valid WebVTT or transcript JSON file (up to 2 MiB and 5,000 lines).', 'error');
+  } catch (error) {
+    setStatus(error instanceof ImportFieldLimit ? error.message : 'Cannot import this transcript. Use a valid WebVTT or transcript JSON file (up to 2 MiB and 5,000 lines).', 'error');
   }
 }
 
