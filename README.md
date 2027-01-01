@@ -54,7 +54,7 @@ Version 0.7.3. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
-| Unit and DOM tests | 219 tests pass. |
+| Unit and DOM tests | 254 tests pass. |
 | Browser test | Passes. It loads the built extension in Chrome for Testing with a mock Teams page and mock Claude and OpenAI APIs, and goes through capture, export (including immediate export after changing format and privacy settings, a WebVTT speaker alias with special characters, reimport, exact times, and redaction), live captions, the participant list, screenshots of a shared screen, saved meetings, **New meeting**, projects, and Ask AI with both providers. |
 | Speed test | Passes its budgets. It times the side panel with a 3,000-line meeting (open, import, option changes, Word download, live updates, search across 30 saved meetings) with the same mock pages. The times are from a test machine, not from a live meeting. |
 | Live caption recorder | Tested on a real Teams meeting on teams.cloud.microsoft (December 2026). The caption selectors come from that page. |
@@ -82,7 +82,7 @@ git clone https://github.com/tbols2721/chrome-teams-app.git
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Drag the **checkout folder itself** onto the extensions page, or select **Load unpacked**
-   and choose the checkout root (the folder named `chrome-teams-app`). The root
+   and choose the checkout root (the folder created by `git clone`). The root
    manifest points at the checked-in runtime in `dist/`.
 3. Pin **Recap Export** from the puzzle icon.
 
