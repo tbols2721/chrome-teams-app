@@ -139,7 +139,7 @@ export class Widget {
     this.captionsPause = el('button', { text: 'Pause', on: { click: handlers.onCaptionsPause } });
     const captionsClear = el('button', {
       text: 'Clear',
-      title: 'Delete the recorded caption lines',
+      title: 'Clear this tab’s live buffer (keeps saved meetings)',
       on: { click: handlers.onCaptionsClear },
     });
     const screenshot = el('button', {
@@ -165,7 +165,7 @@ export class Widget {
     this.previous = el('div', { class: 'captions', hidden: true }, [
       this.previousLabel,
       el('button', { text: 'Save', title: 'Download the earlier meeting in the default format', on: { click: handlers.onPreviousDownload } }),
-      el('button', { text: 'Delete', on: { click: handlers.onPreviousDelete } }),
+      el('button', { text: 'Clear tab copy', on: { click: handlers.onPreviousDelete } }),
     ]);
 
     this.turnOn = el('button', { class: 'primary', text: 'Turn on captions', on: { click: handlers.onTurnOnCaptions } });

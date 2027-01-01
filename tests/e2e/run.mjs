@@ -537,7 +537,7 @@ try {
   let savedCaptions;
   for (let attempt = 0; attempt < 50 && savedCaptions?.lines.length !== 30; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    savedCaptions = await worker.evaluate(async (id) => (await chrome.storage.session.get(`captions:${id}:0`))[`captions:${id}:0`], meetingTab);
+    savedCaptions = await worker.evaluate(async (id) => (await chrome.storage.session.get(`captions:${id}:0`))[`captions:${id}:0`]?.snapshot, meetingTab);
   }
   assert.equal(savedCaptions?.lines.length, 30);
   step('live captions: 30 of 30 lines with speakers, no copies after the container is replaced, and a saved copy');
@@ -560,6 +560,16 @@ try {
   const stored = await local(`library:t:${index[0].id}`);
   assert.equal(stored.segments.length, 30);
   step('the meeting end saves the 30 lines to the library, and the page control says so');
+  // A new document in the same tab does not inherit the closed meeting's tab copy.
+  await meeting.goto('https://teams.microsoft.com/chat/new-document');
+  const fresh = await worker.evaluate(async tabId => {
+    const [read] = await chrome.scripting.executeScript({target: {tabId},
+      func: () => chrome.runtime.sendMessage({type: 'captions-load'})});
+    return read.result;
+  }, meetingTab);
+  assert.deepEqual(fresh, {current: null, previous: null});
+  assert.equal((await local('library:index'))[0].lines, 30);
+  step('a new document starts empty; the saved meeting stays in the extension library');
   await meeting.close();
 
   // The library in a new side panel: open the saved meeting with its bookmarks.

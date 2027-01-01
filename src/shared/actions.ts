@@ -10,6 +10,8 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     // Continue with the older method. It works in some frames where the new API does not.
   }
+  // The legacy fallback must never put export text into a website document.
+  if (location.protocol !== 'chrome-extension:') return false;
   try {
     const area = document.createElement('textarea');
     area.value = text;
@@ -35,8 +37,7 @@ export function downloadRendered(rendered: Rendered): void {
   link.href = url;
   link.download = rendered.filename;
   link.style.display = 'none';
-  document.body.append(link);
+  // Chromium supports activation of a detached anchor. Keep the private URL out of the page.
   link.click();
-  link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
