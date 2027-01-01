@@ -146,7 +146,7 @@ jobs:
   release:
     name: Publish the release
     needs: [build, root, security, static]
-    if: github.repository == 'tbols2721/chrome-teams-app' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.repository_id == '1500809753' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
