@@ -297,11 +297,13 @@ function scanCaptions(): void {
  * Keeps the recording in the library, so it outlives the browser session. A
  * save after the end (the tab closes) keeps the meeting marked as ended.
  */
-function saveToLibrary(ended = endHandled): void {
+async function saveToLibrary(ended = endHandled): Promise<boolean> {
   clearTimeout(librarySaveTimer);
   librarySaveTimer = undefined;
-  if (recorder.count === 0 || !libraryOn(settings, policy) || !contextValid()) return;
-  void send({ type: 'library-save', model: captionModel(), ended });
+  if (recorder.count === 0 || !libraryOn(settings, policy) || !contextValid()) return false;
+  const response = await send<{ok: boolean; error?: string}>({ type: 'library-save', model: captionModel(), ended });
+  if (!response?.ok) widget?.setStatus(response?.error || 'Meeting not saved. Export the tab copy before closing.', 'error');
+  return response?.ok === true;
 }
 
 function scheduleLibrarySave(): void {
@@ -374,12 +376,13 @@ function checkMeeting(): void {
 function meetingEnded(): void {
   endHandled = true;
   saveCaptionsNow();
-  saveToLibrary(true);
   const lines = recorder.count;
-  const where = libraryOn(settings, policy)
-    ? 'in Saved meetings in the side panel'
-    : 'in this tab until the browser closes';
-  ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are saved ${where}.`, 'good');
+  const route = location.href;
+  void saveToLibrary(true).then(saved => {
+    if (location.href !== route || !endHandled) return;
+    if (saved) ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are saved in Saved meetings in the side panel.`, 'good');
+    else ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are in this tab only. Export them before leaving.`, 'error');
+  });
   report();
   if (!restoredRecording && settings.downloadOnEnd && !policy.exportDisabled) {
     if (settings.noticeAccepted) {
@@ -440,21 +443,18 @@ function startNewMeeting(): void {
  * there; with it off, it becomes the earlier recording, so it can still be
  * downloaded. The captions on the screen now are not recorded again.
  */
-function newMeetingByUser(): NewMeetingResponse {
+async function newMeetingByUser(): Promise<NewMeetingResponse> {
   const lines = recorder.count;
   captionsAbsentSince = 0;
   captionsOffDismissed = false;
   alerted.clear();
   if (lines === 0) return { ok: true, lines: 0, saved: false };
-  const saved = libraryOn(settings, policy) && contextValid();
+  const route = location.href;
+  const backup = { ...recorder.snapshot(), participants, screenshots: shots };
+  // Begin the write before the live buffer is cleared, but confirm its outcome.
+  const saving = saveToLibrary(true);
   clearTimeout(captionSaveTimer);
   captionSaveTimer = undefined;
-  if (saved) {
-    saveToLibrary(true);
-  } else {
-    previousRecording = { ...recorder.snapshot(), participants, screenshots: shots };
-    void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
-  }
   // A meeting that the user ends is a meeting end: the download setting applies.
   if (!restoredRecording && settings.downloadOnEnd && !policy.exportDisabled && settings.noticeAccepted) {
     const model = captionModel();
@@ -468,6 +468,11 @@ function newMeetingByUser(): NewMeetingResponse {
   shots = [];
   lastShotSignature = null;
   recorder.setPaused(false);
+  const saved = await saving;
+  if (!saved && location.href === route) {
+    previousRecording = backup;
+    void send({ type: 'captions-save', snapshot: backup, previous: true });
+  }
   const result = { ok: true, lines, saved };
   widget?.setStatus(newMeetingText(result), 'good');
   report();
@@ -787,7 +792,7 @@ async function capture(): Promise<Transcript> {
     model = withParticipants(model, mergeParticipants(model.participants ?? [], participants));
   }
   const lines = model.segments.length;
-  const saving = lines > 0 && autoSaveRecap(model);
+  const saving = lines > 0 && await autoSaveRecap(model);
   if (lines === 0) {
     widget?.setStatus('The capture found no transcript lines.', 'error');
   } else if (model.capture.method === 'captions') {
@@ -804,9 +809,9 @@ async function capture(): Promise<Transcript> {
 /**
  * Keeps a complete recap capture in Saved meetings, as a caption recording is
  * kept. An incomplete capture is not saved: the user can capture again, or
- * select Save to library. True when the save was sent.
+ * select Save to library. True only after the worker confirms persistence.
  */
-function autoSaveRecap(model: Transcript): boolean {
+async function autoSaveRecap(model: Transcript): Promise<boolean> {
   if (!meetingFrame) return false;
   if (model.capture.method !== 'dom' && model.capture.method !== 'network') return false;
   if (!model.capture.complete || !libraryOn(settings, policy)) return false;
@@ -818,10 +823,9 @@ function autoSaveRecap(model: Transcript): boolean {
     lines: model.segments.length,
   };
   const replaces = recapToReplace(savedRecap, next);
-  void send<{ ok: boolean }>({ type: 'library-save', model, ended: true, ...(replaces ? { replaces } : {}) }).then((response) => {
-    if (response?.ok) savedRecap = next;
-  });
-  return true;
+  const response = await send<{ ok: boolean }>({ type: 'library-save', model, ended: true, ...(replaces ? { replaces } : {}) });
+  if (response?.ok && location.href === next.href) savedRecap = next;
+  return response?.ok === true;
 }
 
 async function confirmNotice(current: Widget): Promise<boolean> {
@@ -926,9 +930,9 @@ function onRequest(
   }
   if (message.type === 'rx-new-meeting') {
     // Each frame ends its own recording. Only a frame that had lines answers, so the answer has them.
-    const result = newMeetingByUser();
-    if (result.lines > 0) respond(result);
-    return false;
+    if (recorder.count === 0) return false;
+    void newMeetingByUser().then(respond);
+    return true;
   }
 
   const state = frameState();
