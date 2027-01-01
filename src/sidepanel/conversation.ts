@@ -252,6 +252,13 @@ export class ConversationView {
   private askHint = '';
   /** The menu of questions, under the line it is for. */
   private readonly menu: HTMLElement;
+  private copyAllowed = true;
+  setCopyAllowed(allowed: boolean): void {
+    this.copyAllowed = allowed;
+    const button = this.menu.querySelector<HTMLButtonElement>('.copy-quote');
+    if (button) button.disabled = !allowed;
+  }
+
   private menuLine: LineRef | null = null;
 
   constructor(private readonly handlers: ConversationHandlers = NO_HANDLERS) {
@@ -444,7 +451,7 @@ export class ConversationView {
       ),
       el('div', { class: 'row note-row' }, [question, el('button', { text: 'Ask', on: { click: askOwn } })]),
       el('div', { class: 'row' }, [
-        el('button', { text: 'Copy quote', on: { click: () => this.menuLine && this.handlers.onQuote?.(this.menuLine) } }),
+        el('button', { text: 'Copy quote', class: 'copy-quote', disabled: !this.copyAllowed, on: { click: () => this.menuLine && this.handlers.onQuote?.(this.menuLine) } }),
         el('button', { text: 'Close', on: { click: () => this.closeMenu() } }),
       ]),
     );

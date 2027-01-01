@@ -14,6 +14,32 @@ function decodeEntities(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/**
+ * Extract cue text by consuming each complete bracketed token once, from left
+ * to right. Do not rescan concatenated fragments as markup. An incomplete
+ * trailing token is literal text. This returns plain text, not sanitized HTML:
+ * decoded angle brackets must be escaped at markup output sinks.
+ */
+function cueText(payload: string): string {
+  const chunks: string[] = [];
+  let cursor = 0;
+  while (cursor < payload.length) {
+    const open = payload.indexOf('<', cursor);
+    if (open < 0) {
+      chunks.push(payload.slice(cursor));
+      break;
+    }
+    const close = payload.indexOf('>', open + 1);
+    if (close < 0) {
+      chunks.push(payload.slice(cursor));
+      break;
+    }
+    chunks.push(payload.slice(cursor, open));
+    cursor = close + 1;
+  }
+  return decodeEntities(chunks.join('')).trim();
+}
+
 /** Parses WebVTT text. Reads the speaker from a <v Name> voice tag. */
 export function parseVtt(source: string): RawRow[] {
   const rows: RawRow[] = [];
@@ -33,7 +59,7 @@ export function parseVtt(source: string): RawRow[] {
     const payload = lines.slice(timeIndex + 1).join(' ');
     const voice = /<v(?:\.[^\s>]*)?\s+([^>]+)>/.exec(payload);
     const speaker = voice ? decodeEntities(voice[1] ?? '').trim() : null;
-    const spoken = decodeEntities(payload.replace(/<[^>]*>/g, '')).trim();
+    const spoken = cueText(payload);
     if (!spoken) continue;
 
     rows.push({

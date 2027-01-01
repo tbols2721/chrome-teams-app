@@ -26,7 +26,7 @@ import { clear, el } from '../shared/dom';
 const HISTORY_TURNS = 12;
 const MAX_STORED_TURNS = 100;
 
-export type StoredTurn = { role: 'user'; text: string; label: string; at: number } | { role: 'assistant'; answer: Answer; at: number };
+export type StoredTurn = ({ role: 'user'; text: string; label: string; at: number } | { role: 'assistant'; answer: Answer; at: number }) & { scope?: string };
 
 interface StoredChat {
   updatedAt: number;
@@ -46,17 +46,21 @@ export interface AskContext {
   webSearch: boolean;
   /** Keep the chat on this computer. False when Saved meetings is off: the chat stays only in this panel. */
   keep: boolean;
+  scope: string;
+  noticeAccepted: boolean;
+  redact(text: string): string;
 }
 
 export interface ChatDeps {
   /** Null when no question can go now; the reason is in the availability. */
   context(): AskContext | null;
+  freshContext(): Promise<AskContext | null>;
   /** The user's own quick questions for the meeting that shows (organization, all meetings, project). */
   questions(): QuickQuestion[];
   /** Asks the user to accept the notice the first time. */
-  confirmSend(): Promise<boolean>;
+  confirmSend(provider: AiProvider): Promise<boolean>;
   revealLine(key: string): void;
-  copy(text: string): Promise<boolean>;
+  copy(text: string, scope?: string): Promise<boolean>;
 }
 
 function isStoredTurn(value: unknown): value is StoredTurn {
@@ -94,6 +98,11 @@ export function requestTurns(stored: StoredTurn[], question: string): ChatTurn[]
   if (tail[0]?.role !== 'user') tail = tail.slice(1);
   const head = all.slice(0, 2);
   return [...head, ...tail];
+}
+
+export async function scopeDigest(scope: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scope));
+  return Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 export type Availability = { ready: true } | { ready: false; message: string; action?: { label: string; run(): void } };
@@ -151,6 +160,12 @@ export class ChatView {
     this.render();
   }
 
+  private copyAllowed = true;
+  setCopyAllowed(allowed: boolean): void {
+    this.copyAllowed = allowed;
+    for (const button of this.log.querySelectorAll<HTMLButtonElement>('button.copy-answer')) button.disabled = !allowed;
+  }
+
   /** Why a question cannot go now, or ready. */
   setAvailability(availability: Availability): void {
     this.availability = availability;
@@ -172,7 +187,17 @@ export class ChatView {
   }
 
   /** A question from the line menu or a quick action. label is what the chat shows. The answer, or null. */
-  async ask(question: string, label = question): Promise<Answer | null> {
+  private preparing = false;
+  async ask(question: string, label = question, makeQuestion?: (current: AskContext) => string): Promise<Answer | null> {
+    if (this.preparing) return null;
+    this.preparing = true;
+    try { return await this.askReady(question, label, makeQuestion); }
+    catch (error) {
+      this.status.textContent = error instanceof Error ? error.message : 'Could not verify your privacy settings.';
+      return null;
+    } finally { this.preparing = false; }
+  }
+  private async askReady(question: string, label: string, makeQuestion?: (current: AskContext) => string): Promise<Answer | null> {
     if (this.running) {
       this.status.textContent = 'Wait for the answer, or select Stop.';
       return null;
@@ -181,9 +206,13 @@ export class ChatView {
       this.status.textContent = this.availability.message;
       return null;
     }
-    const context = this.deps.context();
-    if (!context) return null;
-    if (!(await this.deps.confirmSend())) {
+    const selected = this.deps.context();
+    const context = await this.deps.freshContext();
+    if (!selected || !context || this.id !== context.id || selected.id !== context.id || selected.provider !== context.provider) {
+      this.status.textContent = 'The meeting, provider, or policy changed. Review the settings and ask again.';
+      return null;
+    }
+    if (!(await this.deps.confirmSend(context.provider))) {
       if (!this.input.value.trim() && label === question) this.input.value = question;
       return null;
     }
@@ -191,13 +220,27 @@ export class ChatView {
     const id = context.id;
     const history = id === this.id ? this.turns : context.keep ? await loadChat(id) : [];
     const userTurn: StoredTurn = { role: 'user', text: question, label, at: Date.now() };
-    const input = {
-      transcript: context.transcript,
-      project: context.project,
-      turns: requestTurns(history, question),
-      model: context.model,
-      effort: context.effort,
-      webSearch: context.webSearch,
+    let keep = false;
+    let scope = '';
+    const authorize = async () => {
+      const current = await this.deps.freshContext();
+      if (!current || this.id !== id || current.id !== id || current.provider !== context.provider) {
+        throw new Error('The meeting, provider, or policy changed. Review the settings and ask again.');
+      }
+      scope = await scopeDigest(current.scope);
+      const final = await this.deps.freshContext();
+      if (!final || this.id !== id || final.id !== id || final.scope !== current.scope || !final.noticeAccepted) {
+        throw new Error('Privacy settings changed. Review them and ask again.');
+      }
+      keep = final.keep;
+      userTurn.scope = scope;
+      userTurn.text = final.redact(makeQuestion ? makeQuestion(final) : question);
+      userTurn.label = final.redact(label);
+      const boundary = history.map((turn) => turn.scope !== scope).lastIndexOf(true);
+      const turns = requestTurns(history.slice(boundary + 1), userTurn.text)
+        .map((turn) => ({ ...turn, text: final.redact(turn.text) }));
+      return { transcript: final.transcript, project: final.project, turns, model: final.model,
+        effort: final.effort, webSearch: final.webSearch };
     };
 
     const controller = new AbortController();
@@ -214,7 +257,7 @@ export class ChatView {
     try {
       const answer = await askProvider(
         context.provider,
-        input,
+        authorize,
         {
           onText: (text) => {
             if (this.id !== id) return;
@@ -228,8 +271,8 @@ export class ChatView {
         },
         controller.signal,
       );
-      const turns: StoredTurn[] = [...history, userTurn, { role: 'assistant', answer, at: Date.now() }];
-      if (context.keep) await saveChat(id, turns);
+      const turns: StoredTurn[] = [...history, userTurn, { role: 'assistant', answer, at: Date.now(), scope }];
+      if (keep) await saveChat(id, turns);
       if (this.id === id) {
         this.turns = turns;
         this.status.textContent = '';
@@ -335,7 +378,7 @@ export class ChatView {
       } else {
         if (turn.answer.cost === null) unpriced += turn.answer.inputTokens + turn.answer.outputTokens;
         else cost += turn.answer.cost;
-        this.log.append(this.renderAnswer(turn.answer));
+        this.log.append(this.renderAnswer(turn.answer, turn.scope));
       }
     }
     if (this.turns.length === 0) {
@@ -354,7 +397,7 @@ export class ChatView {
     this.scrollToEnd();
   }
 
-  private renderAnswer(answer: Answer): HTMLElement {
+  private renderAnswer(answer: Answer, scope?: string): HTMLElement {
     const text = el('div', { class: 'answer-text' });
     for (const part of answer.parts) {
       text.append(part.text);
@@ -394,11 +437,12 @@ export class ChatView {
     meta.push(costText(answer));
     const note = stopNote(answer.stopReason);
     const copy = el('button', {
-      class: 'tool',
+      class: 'tool copy-answer',
+      disabled: !this.copyAllowed,
       text: 'Copy',
       on: {
         click: () =>
-          void this.deps.copy(answerText(answer)).then((ok) => {
+          void this.deps.copy(answerText(answer), scope).then((ok) => {
             this.status.textContent = ok ? 'Copied the answer.' : 'The browser refused the copy.';
           }),
       },

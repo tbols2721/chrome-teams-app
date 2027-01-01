@@ -30,11 +30,14 @@ function escapeVtt(text: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/\r?\n/g, ' ');
+    .replace(/\r\n?|\n/g, ' ');
 }
 
 export function renderVtt(transcript: Transcript): string {
-  const title = transcript.meeting.title.replace(/-->/g, '->').replace(/\r?\n/g, ' ');
+  // Encode the complete title instead of deleting a substring that can
+  // recreate the forbidden cue arrow across adjacent characters. A NOTE must
+  // also remain one line even when its source contains a bare carriage return.
+  const title = escapeVtt(transcript.meeting.title);
   const parts: string[] = ['WEBVTT', '', `NOTE ${title}`, ''];
   toCues(transcript).forEach((cue, index) => {
     // Voice annotations allow character references, just like cue text.

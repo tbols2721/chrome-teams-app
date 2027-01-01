@@ -50,7 +50,7 @@ own key.
 
 ## Status
 
-Version 0.7.2. Early software: read this before you rely on it.
+Version 0.7.3. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
@@ -89,6 +89,10 @@ git clone https://github.com/tbols2721/chrome-teams-app.git
 To update, run `git pull --ff-only` in the same checkout, click the reload arrow
 on the existing Recap Export card, and reload any open Teams tabs. No Node.js,
 npm, build, unzip, or reinstall is needed.
+
+**Recording boundaries:** Live recording runs only in a Teams frame inside Teams. Optional SharePoint recaps support capture on request from the side panel; visiting a SharePoint site does not start a saved recording. A reload or route change starts a new live buffer. Completed saves remain in **Saved meetings**. Clear in a page control only clears that tab copy. Delete saved meetings in the extension side panel. A recording restored in the same document opens there for copy or download.
+
+Saved meetings accepts up to 500 entries, 4 MiB per transcript and a 128 MiB local storage budget. Reaching a limit does not evict existing meetings. Export and remove old entries to make room.
 
 Already installed from this checkout's `dist/`? Keep that same path and reload.
 Both the root and `dist/` are supported. Changing paths changes the extension's ID.
@@ -444,6 +448,16 @@ meeting or recap.
 When someone shares a screen, a window, or a presentation in a meeting, the extension can take
 a screenshot of **only the shared content**: no Teams controls, no camera tiles, no other
 windows. Each screenshot goes into the transcript at its time.
+
+New screenshots have a local capture receipt. Only their recording can display or
+export them. Older saved records did not prove which meeting owned an image.
+Their images stay in local storage while referenced, but do not appear in the
+gallery or in Word and Web page exports. Deleting one meeting does not remove
+an image still referenced by another. JSON files do not carry capture receipts.
+
+Imported text fields must also fit the saved-meeting limit (8,192 characters per
+line or notes field; names and labels have shorter limits). The extension rejects
+an oversized import rather than truncating it or replacing the open meeting.
 
 ### Take a screenshot
 
@@ -975,6 +989,8 @@ Teams do not protect it. **I understand** accepts it one time.
 
 - a WebVTT file (`.vtt`), for example the transcript that Teams lets you download;
 - a JSON file: a Recap Export JSON export, or the transcript JSON of Teams/Stream.
+
+Files can be up to 2 MiB and contain up to 5,000 transcript lines. Each import opens a new meeting. It does not replace a saved meeting with the same title. Screenshot images belong to the original local meeting; importing its JSON does not attach those images.
 
 All formats, filters, speaker renames, bookmarks, notes, and Ask AI work on the imported
 file. **Save to library** keeps it in Saved meetings.

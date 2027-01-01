@@ -7,7 +7,7 @@ import { notesBlocks } from '../notes';
 import type { Transcript } from '../model';
 import { formatDuration, formatShort, isoDate } from '../time';
 import { mergeConsecutive, toBlocks } from '../transforms';
-import { placeScreenshots, shotCaption } from '../screenshots';
+import { MAX_SHOT_SIDE, placeScreenshots, shotCaption } from '../screenshots';
 import { participantsOf } from './text';
 import type { ExportOptions } from './types';
 
@@ -101,6 +101,7 @@ export function renderHtml(transcript: Transcript, options: ExportOptions): stri
     if (item.kind === 'shot') {
       const caption = escape(shotCaption(item.shot, formatShort));
       if (!item.shot.data || !IMAGE.test(item.shot.data)) continue;
+      if (![item.shot.width, item.shot.height].every(n => Number.isSafeInteger(n) && n > 0 && n <= MAX_SHOT_SIDE)) continue;
       parts.push(
         `<figure><img src="${item.shot.data}" width="${item.shot.width}" height="${item.shot.height}" alt="${caption}"><figcaption>${caption}</figcaption></figure>`,
       );

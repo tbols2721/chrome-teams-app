@@ -183,6 +183,15 @@ continues here.</v>
     expect(rows[0]).toMatchObject({ speaker: 'Avery Stone', startMs: 1200, endMs: 5400, text: 'Good & clear.' });
     expect(rows[1]?.text).toBe('Second line continues here.');
   });
+  it('extracts nested cue tags once and retains literal escaped text and incomplete tails', () => {
+    const source = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Alias &amp; &lt;Lab&gt;><b>Bold <i>words</i></b> &lt;script&gt; &amp;lt;escaped&amp;gt; <unfinished';
+    const rows = parseVtt(source);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.speaker).toBe('Alias & <Lab>');
+    expect(rows[0]?.text).toBe('Bold words <script> &lt;escaped&gt; <unfinished');
+    const malformed = parseVtt('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nA <scr<script>ipt> B')[0];
+    expect(malformed?.text).toBe('A ipt> B');
+  });
   it('parses the Stream JSON payload and rejects other JSON', () => {
     const payload = {
       entries: [

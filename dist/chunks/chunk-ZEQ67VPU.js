@@ -1,6 +1,6 @@
 import {
   shotKey
-} from "./chunk-HIJ6B2WB.js";
+} from "./chunk-OCSFBOXN.js";
 import {
   LIBRARY_INDEX_KEY,
   PROJECTS_KEY,
@@ -16,12 +16,59 @@ import {
   sanitizeProjects,
   shotsInUse,
   transcriptId
-} from "./chunk-IZ4A43WR.js";
+} from "./chunk-HICVFTOT.js";
 import {
   isTranscript
-} from "./chunk-QDUBCDHK.js";
+} from "./chunk-ZTCAO2RM.js";
+
+// src/core/record-limits.ts
+var MAX_FIELD = 8192;
+var MAX_RECORD_LINES = 2e4;
+var MAX_RECORD_BYTES = 4 * 1024 * 1024;
+function recordBytes(value) {
+  let chars = 0, nodes = 0;
+  const visit = (v, depth) => {
+    if (++nodes > 3e5 || depth > 12) return false;
+    if (typeof v === "string") {
+      chars += v.length;
+      return v.length <= MAX_FIELD && chars <= MAX_RECORD_BYTES;
+    }
+    if (v === null || typeof v === "boolean" || typeof v === "number") return true;
+    if (Array.isArray(v)) return v.length <= MAX_RECORD_LINES && v.every((x) => visit(x, depth + 1));
+    if (typeof v !== "object") return false;
+    const keys = Object.keys(v);
+    return keys.length <= 64 && keys.every((k) => k.length <= 128 && visit(v[k], depth + 1));
+  };
+  if (!visit(value, 0)) return null;
+  const bytes = new TextEncoder().encode(JSON.stringify(value)).length;
+  return bytes <= MAX_RECORD_BYTES ? bytes : null;
+}
+
+// src/shared/capture-boundary.ts
+var TEAMS = /* @__PURE__ */ new Set(["https://teams.microsoft.com", "https://teams.cloud.microsoft", "https://gov.teams.microsoft.us", "https://dod.teams.microsoft.us"]);
+var OPTIONAL_RECAP = /* @__PURE__ */ new Set(["https://*.sharepoint.com/*", "https://*.sharepoint.us/*", "https://*.sharepoint-mil.us/*"]);
+var isTeamsOrigin = (origin) => TEAMS.has(origin);
+var isCapturePattern = (pattern) => OPTIONAL_RECAP.has(pattern) || [...TEAMS].some((origin) => pattern === origin + "/*");
+function recordingScope(sender) {
+  try {
+    if (sender.tab?.id === void 0 || sender.frameId === void 0 || !sender.documentId || !sender.url || !sender.tab.url) return null;
+    const frame = new URL(sender.url), top = new URL(sender.tab.url);
+    if (!isTeamsOrigin(top.origin) || !isTeamsOrigin(frame.origin) || sender.origin !== frame.origin) return null;
+    if (frame.href.length > 8192 || top.href.length > 8192) return null;
+    return JSON.stringify([sender.tab.id, sender.frameId, sender.documentId, top.href, frame.href]);
+  } catch {
+    return null;
+  }
+}
+var MAX_LIBRARY_ENTRIES = 500;
+var MAX_LOCAL_BYTES = 128 * 1024 * 1024;
+function snapshotFor(value, owner) {
+  if (!owner || !value || typeof value !== "object" || !("owner" in value) || value.owner !== owner || !("snapshot" in value)) return null;
+  return value.snapshot;
+}
 
 // src/shared/screenshots.ts
+var receiptKey = (id) => "shot-receipt:v1:" + id;
 var SHOT_INDEX_KEY = "shots:index";
 var ORPHAN_SHOT_MS = 2 * 864e5;
 var MAX_IMAGE_CHARS = 12e6;
@@ -30,20 +77,42 @@ async function loadShotIndex() {
   const stored = (await chrome.storage.local.get(SHOT_INDEX_KEY))[SHOT_INDEX_KEY];
   return typeof stored === "object" && stored !== null ? stored : {};
 }
-async function saveShotNow(id, image, takenAt) {
-  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || image.length > MAX_IMAGE_CHARS || !IMAGE.test(image)) return false;
+async function saveShotNow(id, image, takenAt, meeting) {
+  if (!/^rec-[0-9]{1,16}$/.test(meeting)) return null;
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || image.length > MAX_IMAGE_CHARS || !IMAGE.test(image)) return null;
   const index = await loadShotIndex();
+  if (id in index || Object.keys(index).length >= 2e3 || await chrome.storage.local.getBytesInUse(shotKey(id)) > 0) return null;
   index[id] = takenAt;
-  await chrome.storage.local.set({ [shotKey(id)]: image, [SHOT_INDEX_KEY]: index });
-  return true;
+  const [used, replaced] = await Promise.all([chrome.storage.local.getBytesInUse(null), chrome.storage.local.getBytesInUse([shotKey(id), SHOT_INDEX_KEY])]);
+  if (used - replaced + image.length + JSON.stringify(index).length + 1024 > MAX_LOCAL_BYTES) return null;
+  const receipt = crypto.randomUUID();
+  await chrome.storage.local.set({ [shotKey(id)]: image, [receiptKey(id)]: { meeting, receipt }, [SHOT_INDEX_KEY]: index });
+  return receipt;
 }
 async function deleteShotsNow(ids) {
   if (ids.length === 0) return;
   const index = await loadShotIndex();
   for (const id of ids) delete index[id];
-  await chrome.storage.local.remove(ids.map(shotKey));
+  await chrome.storage.local.remove(ids.flatMap((id) => [shotKey(id), receiptKey(id)]));
   await chrome.storage.local.set({ [SHOT_INDEX_KEY]: index });
 }
+function matches(value, meeting, ref) {
+  const v = value;
+  return !!v && v.meeting === meeting && v.receipt === ref.receipt;
+}
+async function owned(refs, meeting) {
+  const candidates = refs.filter((r) => typeof r.receipt === "string" && r.receipt.length === 36);
+  if (!candidates.length) return [];
+  const receipts = await chrome.storage.local.get(candidates.map((r) => receiptKey(r.id)));
+  return candidates.filter((r) => matches(receipts[receiptKey(r.id)], meeting, r));
+}
+async function deleteOwnedShotsNow(refs, meeting, retained) {
+  const allowed = await owned(refs.filter((r) => !retained.has(r.id)), meeting);
+  if (!allowed.length) return false;
+  await deleteShotsNow(allowed.map((r) => r.id));
+  return true;
+}
+var SHOT_NOTICE = "Some screenshots are unavailable and are not exported. Older images without proof of capture are not shown or changed.";
 async function pruneShotsNow(used, now = Date.now()) {
   const index = await loadShotIndex();
   const drop = Object.entries(index).filter(([id, takenAt]) => !used.has(id) && (typeof takenAt !== "number" || now - takenAt > ORPHAN_SHOT_MS)).map(([id]) => id);
@@ -51,12 +120,16 @@ async function pruneShotsNow(used, now = Date.now()) {
 }
 async function withShotImages(transcript) {
   if (!transcript.screenshots || transcript.screenshots.length === 0) return transcript;
-  const keys = transcript.screenshots.map((shot) => shotKey(shot.id));
+  const meeting = transcript.capture.recordingId;
+  if (!meeting || transcript.capture.method !== "captions") return { ...transcript, screenshots: [] };
+  const verified = await owned(transcript.screenshots, meeting);
+  if (!verified.length) return { ...transcript, screenshots: [] };
+  const keys = verified.flatMap((shot) => [shotKey(shot.id), receiptKey(shot.id)]);
   const stored = await chrome.storage.local.get(keys);
   const screenshots = [];
-  for (const shot of transcript.screenshots) {
+  for (const shot of verified) {
     const data = stored[shotKey(shot.id)];
-    if (typeof data === "string" && IMAGE.test(data)) screenshots.push({ ...shot, data });
+    if (matches(stored[receiptKey(shot.id)], meeting, shot) && typeof data === "string" && IMAGE.test(data)) screenshots.push({ ...shot, data });
   }
   return { ...transcript, screenshots };
 }
@@ -110,9 +183,12 @@ async function deletedIds() {
   return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
 }
 async function writeTranscriptNow(model, ended, activeProjectId = "", now = Date.now()) {
+  const size = recordBytes(model);
+  if (size === null || !isTranscript(model)) throw new Error("Recording exceeds the supported size or format.");
   const id = transcriptId(model);
   if ((await deletedIds()).includes(id)) return null;
   const all = await loadIndex();
+  if (!all.some((item) => item.id === id) && all.length >= MAX_LIBRARY_ENTRIES) throw new Error("Saved meetings is full. Delete older meetings to free space.");
   const projectId = projectForSave(
     all.find((item) => item.id === id),
     activeProjectId,
@@ -120,7 +196,11 @@ async function writeTranscriptNow(model, ended, activeProjectId = "", now = Date
   );
   const entry = entryFor(model, now, ended, projectId);
   const index = all.filter((item) => item.id !== id);
-  await chrome.storage.local.set({ [libraryItemKey(entry.id)]: model, [LIBRARY_INDEX_KEY]: sortEntries([entry, ...index]) });
+  const updates = { [libraryItemKey(entry.id)]: model, [LIBRARY_INDEX_KEY]: sortEntries([entry, ...index]) };
+  const [used, replaced] = await Promise.all([chrome.storage.local.getBytesInUse(null), chrome.storage.local.getBytesInUse(Object.keys(updates))]);
+  const indexBytes = new TextEncoder().encode(JSON.stringify(updates[LIBRARY_INDEX_KEY])).length;
+  if (used - replaced + size + indexBytes + 1024 > MAX_LOCAL_BYTES) throw new Error("Saved meetings is full. Delete older meetings to free space.");
+  await chrome.storage.local.set(updates);
   return entry;
 }
 async function moveEntriesNow(ids, projectId) {
@@ -139,13 +219,28 @@ async function deleteProjectNow(id) {
   const index = (await loadIndex()).map((entry) => entry.projectId === id ? { ...entry, projectId: null } : entry);
   await chrome.storage.local.set({ [PROJECTS_KEY]: projects, [LIBRARY_INDEX_KEY]: index });
 }
+async function retainedShots(entries) {
+  const { used, unknown } = shotsInUse(entries);
+  for (const id of unknown) for (const shot of shotIds(await loadItem(id))) used.add(shot);
+  return used;
+}
+async function deleteMeetingShotNow(meeting, ref) {
+  const other = (await loadIndex()).filter((entry) => entry.id !== meeting);
+  return deleteOwnedShotsNow([ref], meeting, await retainedShots(other));
+}
 async function deleteEntriesNow(ids, remember) {
   if (ids.length === 0) return;
   const drop = new Set(ids);
-  const index = (await loadIndex()).filter((item) => !drop.has(item.id));
-  const { used, unknown } = shotsInUse((await loadIndex()).filter((item) => drop.has(item.id)));
-  const items = unknown.length > 0 ? await chrome.storage.local.get(unknown.map(libraryItemKey)) : {};
-  await deleteShotsNow([...used, ...Object.values(items).flatMap((item) => shotIds(isTranscript(item) ? item : null))]);
+  const all = await loadIndex();
+  const index = all.filter((item) => !drop.has(item.id));
+  const removed = all.filter((item) => drop.has(item.id) && (!item.shots || item.shots.length));
+  if (removed.length) {
+    const retained = await retainedShots(index);
+    for (const entry of removed) {
+      const shots = (await loadItem(entry.id))?.screenshots ?? [];
+      await deleteOwnedShotsNow(shots, entry.id, retained);
+    }
+  }
   await chrome.storage.local.remove(ids.flatMap((id) => [libraryItemKey(id), annotationsKey(id), chatKey(id)]));
   await chrome.storage.local.set({ [LIBRARY_INDEX_KEY]: index });
   if (remember) {
@@ -213,8 +308,13 @@ async function localKeys() {
 }
 
 export {
+  MAX_FIELD,
+  recordBytes,
+  isCapturePattern,
+  recordingScope,
+  snapshotFor,
   saveShotNow,
-  deleteShotsNow,
+  SHOT_NOTICE,
   withShotImages,
   imageFormat,
   loadIndex,
@@ -227,6 +327,7 @@ export {
   moveEntriesNow,
   saveProjectNow,
   deleteProjectNow,
+  deleteMeetingShotNow,
   deleteEntriesNow,
   replaceEntryNow,
   pruneLibraryNow,

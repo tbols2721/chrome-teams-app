@@ -4,13 +4,15 @@
 import { answerText } from '../core/ai';
 import { transcriptId } from '../core/library';
 import { MAX_MEETING_NOTES, NOTES_TEMPLATES, notesBlocks, notesPlainText, notesPrompt, notesTemplate } from '../core/notes';
+import { redactionRules } from '../core/pipeline';
+import { textRedactor } from '../core/transforms';
 import { copyText } from '../shared/actions';
 import { clear, el } from '../shared/dom';
 import { aiSection, chat } from './ai';
 import { annotationsReadyFor, changeAnnotations, currentAnnotations } from './annotations';
 import { on, state } from './state';
 import { confirmButton, formatWhen, reportCopy, setStatus } from './ui';
-import { onRender, persist } from './view';
+import { freshPrivacy, onRender, persist } from './view';
 
 const summary = el('summary', { text: 'Meeting notes' });
 const hint = el('p', { class: 'quiet small' });
@@ -53,6 +55,7 @@ function render(): void {
   notesSection.hidden = !state.model || (policy.aiDisabled && !notes);
   summary.textContent = notes ? `Meeting notes (${notesTemplate(notes.template).label})` : 'Meeting notes';
   for (const button of [copyButton, editButton, deleteButton]) button.hidden = !notes || !editor.hidden;
+  copyButton.disabled = policy.clipboardDisabled || policy.exportDisabled || state.settings.anonymize;
   writeButton.textContent = notes ? 'Write again' : 'Write notes';
   writeButton.disabled = !state.aiReady || policy.aiDisabled;
   templateSelect.disabled = writeButton.disabled;
@@ -119,8 +122,13 @@ function edit(editing: boolean): void {
 
 writeButton.addEventListener('click', () => void writeNotes());
 copyButton.addEventListener('click', () => {
-  const text = currentAnnotations().summary?.text;
-  if (text) void reportCopy(copyText(notesPlainText(text).join('\n')), 'the meeting notes');
+  const id = state.model && transcriptId(state.model);
+  void reportCopy(freshPrivacy().then(({ settings, policy }) => {
+    const text = currentSummary()?.text;
+    if (!id || !state.model || id !== transcriptId(state.model) || !text || settings.anonymize ||
+        policy.clipboardDisabled || policy.exportDisabled) return false;
+    return copyText(notesPlainText(textRedactor(redactionRules(settings, policy)).redact(text)).join('\n'));
+  }).catch(() => false), 'the meeting notes');
 });
 editButton.addEventListener('click', () => edit(true));
 cancelButton.addEventListener('click', () => edit(false));

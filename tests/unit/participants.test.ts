@@ -89,7 +89,7 @@ describe('participants in the exports', () => {
     const top = text.slice(0, text.indexOf('Ana Ruiz: Welcome.'));
     expect(top).toContain('Participants (4)\n- Ana Ruiz <ana@example.com> - Organizer\n');
     expect(top).toContain('- Lee Chen - invited, did not join');
-    expect(renderMarkdown(prepared, exportOptions(settings))).toContain('## Participants (4)\n\n- Ana Ruiz \\<ana@example.com\\> - Organizer');
+    expect(renderMarkdown(prepared, exportOptions(settings))).toContain('## Participants (4)\n\n- Ana Ruiz \\<ana\\@example\\.com\\> - Organizer');
     const docx = new TextDecoder().decode(renderDocx(prepared, exportOptions(settings)));
     expect(docx).toContain('Participants (4)');
     expect(docx).toContain('Dana Park &lt;dana@example.org&gt;');

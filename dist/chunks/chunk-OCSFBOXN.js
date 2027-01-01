@@ -12,7 +12,7 @@ import {
   participantSection,
   sanitizeQuestions,
   speakerName
-} from "./chunk-QDUBCDHK.js";
+} from "./chunk-ZTCAO2RM.js";
 
 // src/core/exporters/captions.ts
 function toCues(transcript) {
@@ -28,10 +28,10 @@ function toCues(transcript) {
   return cues;
 }
 function escapeVtt(text) {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r?\n/g, " ");
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, " ");
 }
 function renderVtt(transcript) {
-  const title = transcript.meeting.title.replace(/-->/g, "->").replace(/\r?\n/g, " ");
+  const title = escapeVtt(transcript.meeting.title);
   const parts = ["WEBVTT", "", `NOTE ${title}`, ""];
   toCues(transcript).forEach((cue, index) => {
     const voice = escapeVtt(cue.speaker.replace(/[\r\n]+/g, " ").trim());
@@ -60,6 +60,8 @@ function renderSrt(transcript) {
 // src/core/screenshots.ts
 var SHOT_PREFIX = "shot:";
 var shotKey = (id) => `${SHOT_PREFIX}${id}`;
+var MAX_SCREENSHOTS = 300;
+var MAX_SHOT_SIDE = 1920;
 function shotsInRange(shots, fromMs, toMs) {
   return shots.filter((shot) => {
     if (shot.offsetMs === null) return fromMs === null && toMs === null;
@@ -97,11 +99,15 @@ function dataUrlBytes(url) {
 var REDACTED = "[REDACTED]";
 var EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 var PHONE_RE = /(?<![\w.])\+?\d[\d\s().-]{5,18}\d(?![\w])/g;
+function ownAlias(aliases, name) {
+  const value = Object.hasOwn(aliases, name) ? aliases[name] : void 0;
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
 function applyAliases(transcript, aliases, anonymize) {
   const result = { ...transcript };
   const renamed = /* @__PURE__ */ new Map();
   result.speakers = result.speakers.map((speaker, index) => {
-    const name = anonymize ? `Speaker ${index + 1}` : aliases[speaker.name]?.trim() || speaker.name;
+    const name = anonymize ? `Speaker ${index + 1}` : ownAlias(aliases, speaker.name) || speaker.name;
     renamed.set(speaker.name.toLowerCase(), name);
     return { ...speaker, name };
   });
@@ -114,21 +120,20 @@ function applyAliases(transcript, aliases, anonymize) {
         const { email: _email, details: _details, ...rest } = participant;
         return { ...rest, name: spoken ?? `Participant ${others}` };
       }
-      return { ...participant, name: spoken ?? (aliases[participant.name]?.trim() || participant.name) };
+      return { ...participant, name: spoken ?? (ownAlias(aliases, participant.name) || participant.name) };
     });
   }
   if (result.screenshots) {
     result.screenshots = result.screenshots.map((shot) => {
       if (!shot.sharer) return shot;
       const { sharer, ...rest } = shot;
-      const name = renamed.get(sharer.toLowerCase()) ?? (anonymize ? void 0 : aliases[sharer]?.trim() || sharer);
+      const name = renamed.get(sharer.toLowerCase()) ?? (anonymize ? void 0 : ownAlias(aliases, sharer) || sharer);
       return name ? { ...rest, sharer: name } : rest;
     });
   }
   return result;
 }
-function applyRedaction(transcript, rules) {
-  const result = { ...transcript };
+function textRedactor(rules) {
   const invalid = [];
   const patterns = [];
   if (rules.email) patterns.push(EMAIL_RE);
@@ -162,7 +167,17 @@ function applyRedaction(transcript, rules) {
     }
     return output;
   };
-  if (patterns.length === 0 && !rules.phone) return { transcript: result, count: 0, invalid };
+  return { redact, invalid, enabled: patterns.length > 0 || rules.phone, count: () => count };
+}
+function applyRedaction(transcript, rules) {
+  const result = { ...transcript };
+  const redactor = textRedactor(rules);
+  const { redact, invalid } = redactor;
+  if (!redactor.enabled) return { transcript: result, count: 0, invalid };
+  result.meeting = { ...result.meeting, title: redact(result.meeting.title), host: redact(result.meeting.host) };
+  result.speakers = result.speakers.map((speaker) => ({ ...speaker, name: redact(speaker.name) }));
+  result.capture = { ...result.capture, adapter: redact(result.capture.adapter), warnings: result.capture.warnings.map(redact) };
+  let removedEmails = 0;
   result.segments = result.segments.map((segment) => {
     const text = redact(segment.text);
     return text === segment.text ? segment : { ...segment, text };
@@ -175,10 +190,13 @@ function applyRedaction(transcript, rules) {
       const next = { ...participant, name: redact(participant.name) };
       if (next.role) next.role = redact(next.role);
       if (next.details) next.details = next.details.map(redact);
+      if (next.firstJoin) next.firstJoin = redact(next.firstJoin);
+      if (next.lastLeave) next.lastLeave = redact(next.lastLeave);
+      if (next.duration) next.duration = redact(next.duration);
       if (next.email) {
         if (rules.email) {
           delete next.email;
-          count += 1;
+          removedEmails += 1;
         } else {
           next.email = redact(next.email);
         }
@@ -189,7 +207,7 @@ function applyRedaction(transcript, rules) {
   if (result.screenshots) {
     result.screenshots = result.screenshots.map((shot) => shot.sharer ? { ...shot, sharer: redact(shot.sharer) } : shot);
   }
-  return { transcript: result, count, invalid };
+  return { transcript: result, count: redactor.count() + removedEmails, invalid };
 }
 var NO_FILTER = { speakers: null, fromMs: null, toMs: null, query: "" };
 function filterTranscript(transcript, filter) {
@@ -399,14 +417,14 @@ function renderText(transcript, options) {
 function renderMarkdown(transcript, options) {
   const lines = [];
   if (options.header) {
-    lines.push(`# ${transcript.meeting.title}`, "");
-    for (const [label, value] of headerFields(transcript)) lines.push(`- **${label}:** ${value}`);
+    lines.push(`# ${mdEscape(transcript.meeting.title)}`, "");
+    for (const [label, value] of headerFields(transcript)) lines.push(`- **${label}:** ${mdEscape(value)}`);
     lines.push("");
     const people = participantsOf(transcript, options);
     if (people.length > 0) lines.push(`## Participants (${people.length})`, "", ...people.map((line) => `- ${mdEscape(line)}`), "");
   }
   const notes = noteSections({ ...transcript, meetingNotes: void 0 }, (title) => `## ${title}
-`, (text) => `- ${text}`);
+`, (text) => `- ${mdEscape(text)}`);
   if (transcript.meetingNotes) {
     const body = notesBlocks(transcript.meetingNotes).map(
       (block) => block.kind === "heading" ? `
@@ -423,13 +441,13 @@ function renderMarkdown(transcript, options) {
     }
     const { block } = item;
     const time = options.timestamps && block.startMs !== null ? ` \`${formatShort(block.startMs)}\`` : "";
-    lines.push(`**${block.speaker}**${time}  `, block.text, "");
+    lines.push(`**${mdEscape(block.speaker)}**${time}  `, mdEscape(block.text), "");
   }
   return `${lines.join("\n").trimEnd()}
 `;
 }
 function mdEscape(text) {
-  return text.replace(/([\\`*_[\]<>#|])/g, "\\$1");
+  return text.replace(/\s+/gu, " ").trim().replace(/[\\\x60*_[\]<>#|!()~&@=]/g, "\\$&").replace(/^(?:[+-]|\d{1,9}[.)])(?=\s|$)|^(?:-{3,}|\+{3,})$/u, (mark) => mark.replace(/[.+-]/, "\\$&")).replace(/:(?=\/\/)/g, "\\:").replace(/(?<=[\p{L}\p{N}])\.(?=[\p{L}\p{N}])/gu, "\\.");
 }
 function compactHeader(transcript, options) {
   const parts = [`Meeting: ${transcript.meeting.title}`];
@@ -523,7 +541,8 @@ function renderChunks(transcript, options) {
 
 // src/core/exporters/data.ts
 function renderJson(transcript) {
-  const data = transcript.screenshots ? { ...transcript, screenshots: transcript.screenshots.map(({ data: _data, ...shot }) => shot) } : transcript;
+  const { recordingId: _localId, ...capture } = transcript.capture;
+  const data = { ...transcript, capture, ...transcript.screenshots ? { screenshots: transcript.screenshots.map(({ takenAt, offsetMs, width, height, sharer, trigger }) => ({ takenAt, offsetMs, width, height, sharer, trigger })) } : {} };
   return `${JSON.stringify(data, null, 2)}
 `;
 }
@@ -536,11 +555,11 @@ function renderCsv(transcript) {
   for (const segment of transcript.segments) {
     rows.push(
       [
-        String(segment.i),
+        Number.isSafeInteger(segment.i) && segment.i >= 0 ? String(segment.i) : "",
         csvText(formatShort(segment.startMs)),
         csvText(formatShort(segment.endMs)),
-        segment.startMs === null ? "" : String(segment.startMs),
-        segment.endMs === null ? "" : String(segment.endMs),
+        segment.startMs !== null && Number.isSafeInteger(segment.startMs) && segment.startMs >= 0 ? String(segment.startMs) : "",
+        segment.endMs !== null && Number.isSafeInteger(segment.endMs) && segment.endMs >= 0 ? String(segment.endMs) : "",
         csvText(speakerName(transcript, segment.speaker)),
         csvText(segment.text)
       ].join(",")
@@ -740,6 +759,7 @@ function renderHtml(transcript, options) {
     if (item.kind === "shot") {
       const caption = escape(shotCaption(item.shot, formatShort));
       if (!item.shot.data || !IMAGE.test(item.shot.data)) continue;
+      if (![item.shot.width, item.shot.height].every((n) => Number.isSafeInteger(n) && n > 0 && n <= MAX_SHOT_SIDE)) continue;
       parts.push(
         `<figure><img src="${item.shot.data}" width="${item.shot.width}" height="${item.shot.height}" alt="${caption}"><figcaption>${caption}</figcaption></figure>`
       );
@@ -876,7 +896,7 @@ function selectors(value) {
 }
 function sanitizeSettings(raw) {
   const source = isRecord(raw) ? raw : {};
-  const aliases = {};
+  const aliases = /* @__PURE__ */ Object.create(null);
   if (isRecord(source.aliases)) {
     for (const [name, alias] of Object.entries(source.aliases)) {
       if (typeof alias === "string" && alias.trim() && name.length <= 200) aliases[name] = alias.trim().slice(0, 200);
@@ -1007,9 +1027,12 @@ async function saveSettings(patch) {
   await chrome.storage.local.set({ [SETTINGS_KEY]: next });
   return next;
 }
+async function loadPolicyStrict() {
+  return sanitizePolicy(await chrome.storage.managed.get(null));
+}
 async function loadPolicy() {
   try {
-    return sanitizePolicy(await chrome.storage.managed.get(null));
+    return await loadPolicyStrict();
   } catch {
     return DEFAULT_POLICY;
   }
@@ -1022,8 +1045,11 @@ function onStoreChanged(callback) {
 
 export {
   shotKey,
+  MAX_SCREENSHOTS,
   shotCaption,
+  ownAlias,
   applyAliases,
+  textRedactor,
   applyRedaction,
   NO_FILTER,
   filterTranscript,
@@ -1048,6 +1074,7 @@ export {
   send,
   loadSettings,
   saveSettings,
+  loadPolicyStrict,
   loadPolicy,
   onStoreChanged
 };

@@ -76,13 +76,13 @@ export function renderText(transcript: Transcript, options: ExportOptions): stri
 export function renderMarkdown(transcript: Transcript, options: ExportOptions): string {
   const lines: string[] = [];
   if (options.header) {
-    lines.push(`# ${transcript.meeting.title}`, '');
-    for (const [label, value] of headerFields(transcript)) lines.push(`- **${label}:** ${value}`);
+    lines.push(`# ${mdEscape(transcript.meeting.title)}`, '');
+    for (const [label, value] of headerFields(transcript)) lines.push(`- **${label}:** ${mdEscape(value)}`);
     lines.push('');
     const people = participantsOf(transcript, options);
     if (people.length > 0) lines.push(`## Participants (${people.length})`, '', ...people.map((line) => `- ${mdEscape(line)}`), '');
   }
-  const notes = noteSections({ ...transcript, meetingNotes: undefined }, (title) => `## ${title}\n`, (text) => `- ${text}`);
+  const notes = noteSections({ ...transcript, meetingNotes: undefined }, (title) => `## ${title}\n`, (text) => `- ${mdEscape(text)}`);
   if (transcript.meetingNotes) {
     // Markdown keeps the headings of the notes, one level down.
     const body = notesBlocks(transcript.meetingNotes).map((block) =>
@@ -98,14 +98,20 @@ export function renderMarkdown(transcript: Transcript, options: ExportOptions): 
     }
     const { block } = item;
     const time = options.timestamps && block.startMs !== null ? ` \`${formatShort(block.startMs)}\`` : '';
-    lines.push(`**${block.speaker}**${time}  `, block.text, '');
+    lines.push(`**${mdEscape(block.speaker)}**${time}  `, mdEscape(block.text), '');
   }
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
 /** Text of a list item: a name or an address must not become Markdown. */
 function mdEscape(text: string): string {
-  return text.replace(/([\\`*_[\]<>#|])/g, '\\$1');
+  // Keep each field inline. CommonMark and GFM may interpret block starts,
+  // HTML, links, strikethrough, tables, or bare URL/email auto-links.
+  return text.replace(/\s+/gu, ' ').trim()
+    .replace(/[\\\x60*_[\]<>#|!()~&@=]/g, '\\$&')
+    .replace(/^(?:[+-]|\d{1,9}[.)])(?=\s|$)|^(?:-{3,}|\+{3,})$/u, (mark) => mark.replace(/[.+-]/, '\\$&'))
+    .replace(/:(?=\/\/)/g, '\\:')
+    .replace(/(?<=[\p{L}\p{N}])\.(?=[\p{L}\p{N}])/gu, '\\.');
 }
 
 function compactHeader(transcript: Transcript, options?: ExportOptions): string {

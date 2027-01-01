@@ -7,17 +7,21 @@ import {
 } from "../chunks/chunk-OZM47JWM.js";
 import {
   deleteEntriesNow,
+  deleteMeetingShotNow,
   deleteProjectNow,
-  deleteShotsNow,
+  isCapturePattern,
   moveEntriesNow,
   pruneLibraryNow,
   purgeLibraryNow,
+  recordBytes,
+  recordingScope,
   replaceEntryNow,
   saveProjectNow,
   saveShotNow,
   serial,
+  snapshotFor,
   writeTranscriptNow
-} from "../chunks/chunk-ST4U4OOO.js";
+} from "../chunks/chunk-ZEQ67VPU.js";
 import {
   NO_FRAME_STATE,
   libraryOn,
@@ -25,13 +29,13 @@ import {
   loadSettings,
   networkCaptureOn,
   onStoreChanged
-} from "../chunks/chunk-HIJ6B2WB.js";
+} from "../chunks/chunk-OCSFBOXN.js";
 import {
   retentionDays
-} from "../chunks/chunk-IZ4A43WR.js";
+} from "../chunks/chunk-HICVFTOT.js";
 import {
   isTranscript
-} from "../chunks/chunk-QDUBCDHK.js";
+} from "../chunks/chunk-ZTCAO2RM.js";
 import "../chunks/chunk-TRK4YWUA.js";
 import "../chunks/chunk-NZLE2WMY.js";
 
@@ -107,6 +111,7 @@ async function forgetModel(tabId) {
   await chrome.storage.session.remove([modelKey(tabId), modelRevKey(tabId)]);
 }
 async function storeModel(tabId, model, live = false, keep = 0) {
+  if (recordBytes(model) === null || !isTranscript(model)) throw new Error("Recording exceeds the supported size or format.");
   const previous = await tabModel(tabId);
   const rev = nextRevision(previous?.rev ?? 0);
   tabModels.set(tabId, { rev, model, steps: addStep(previous?.steps ?? [], { rev, keep }) });
@@ -164,6 +169,25 @@ async function takeScreenshot(tabId) {
 }
 async function handle(message, sender) {
   const senderTab = sender.tab?.id;
+  const ui = sender.id === chrome.runtime.id && !!sender.url?.startsWith(chrome.runtime.getURL(""));
+  const scope = recordingScope(sender);
+  if (!ui) {
+    if (message.type === "captions-load" && !scope) return null;
+    const allowed = /* @__PURE__ */ new Set([
+      "panel-state",
+      "model-captured",
+      "captions-save",
+      "captions-load",
+      "captions-clear",
+      "library-save",
+      "screenshot",
+      "screenshot-save",
+      "new-meeting",
+      "keyword-alert"
+    ]);
+    if (!allowed.has(message.type) || !scope && message.type !== "panel-state") return { ok: false };
+    if ((message.type === "new-meeting" || message.type === "screenshot") && message.tabId !== void 0) return { ok: false };
+  }
   switch (message.type) {
     case "panel-state":
       if (senderTab !== void 0) await setFrameState(senderTab, sender.frameId ?? 0, message.state);
@@ -176,8 +200,9 @@ async function handle(message, sender) {
     case "captions-save": {
       if (senderTab === void 0) return { ok: false };
       const key = captionsKey(senderTab, sender.frameId ?? 0, message.previous);
-      if (message.snapshot) await chrome.storage.session.set({ [key]: message.snapshot });
-      else await chrome.storage.session.remove(key);
+      if (!scope || message.snapshot && recordBytes(message.snapshot) === null) return { ok: false };
+      if (message.snapshot) await chrome.storage.session.set({ [key]: { owner: scope, snapshot: message.snapshot } });
+      else if (snapshotFor((await chrome.storage.session.get(key))[key], scope)) await chrome.storage.session.remove(key);
       return { ok: true };
     }
     case "captions-load": {
@@ -185,10 +210,13 @@ async function handle(message, sender) {
       const current = captionsKey(senderTab, sender.frameId ?? 0);
       const previous = captionsKey(senderTab, sender.frameId ?? 0, true);
       const stored = await chrome.storage.session.get([current, previous]);
-      return { current: stored[current] ?? null, previous: stored[previous] ?? null };
+      return { current: snapshotFor(stored[current], scope), previous: snapshotFor(stored[previous], scope) };
     }
     case "captions-clear":
-      if (senderTab !== void 0) await chrome.storage.session.remove(captionsKey(senderTab, sender.frameId ?? 0));
+      if (senderTab !== void 0 && scope) {
+        const key = captionsKey(senderTab, sender.frameId ?? 0);
+        if (snapshotFor((await chrome.storage.session.get(key))[key], scope)) await chrome.storage.session.remove(key);
+      }
       return { ok: true };
     case "library-save": {
       const { model, ended } = message;
@@ -197,7 +225,12 @@ async function handle(message, sender) {
         if (!libraryOn(settings, policy) || model.segments.length === 0) return { ok: false };
         const entry = await writeTranscriptNow(model, ended === true, settings.activeProjectId);
         if (!entry) return { ok: false, deleted: true };
-        if (typeof message.replaces === "string") await replaceEntryNow(message.replaces, entry.id);
+        if (scope && senderTab !== void 0) {
+          const key = `recap-owner:${senderTab}:${sender.frameId ?? 0}`;
+          const prior = (await chrome.storage.session.get(key))[key];
+          if (message.replaces && prior?.owner === scope && prior.id === message.replaces) await replaceEntryNow(message.replaces, entry.id);
+          await chrome.storage.session.set({ [key]: { owner: scope, id: entry.id } });
+        }
         await pruneLibraryNow(retentionDays(settings.libraryDays, policy.libraryMaxDays));
         return { ok: true, id: entry.id, projectId: entry.projectId ?? null };
       });
@@ -209,12 +242,12 @@ async function handle(message, sender) {
     case "screenshot-save": {
       if ((await loadPolicy()).screenshotsDisabled) return { ok: false };
       const { id, image, takenAt } = message;
-      return { ok: await serial(() => saveShotNow(id, image, takenAt)) };
+      if (!scope) return { ok: false };
+      const receipt = await serial(() => saveShotNow(id, image, takenAt, message.meeting));
+      return { ok: !!receipt, receipt };
     }
     case "screenshot-delete": {
-      const ids = message.ids.filter((id) => typeof id === "string");
-      await serial(() => deleteShotsNow(ids));
-      return { ok: true };
+      return { ok: await serial(() => deleteMeetingShotNow(message.meeting, message)) };
     }
     case "library-delete": {
       const ids = message.ids.filter((id) => typeof id === "string");
@@ -322,7 +355,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 var syncChain = Promise.resolve();
 async function syncScriptsNow() {
   const [settings, policy, granted] = await Promise.all([loadSettings(), loadPolicy(), chrome.permissions.getAll()]);
-  const optionalHosts = (granted.origins ?? []).filter((origin) => !STATIC_HOSTS.includes(origin));
+  const optionalHosts = (granted.origins ?? []).filter((origin) => isCapturePattern(origin) && !STATIC_HOSTS.includes(origin));
   const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [CONTENT_SCRIPT_ID, OBSERVER_SCRIPT_ID] });
   if (existing.length > 0) {
     await chrome.scripting.unregisterContentScripts({ ids: existing.map((script) => script.id) });
@@ -355,7 +388,7 @@ function syncScripts() {
 chrome.runtime.onInstalled.addListener(syncScripts);
 async function injectIntoOpenTabs() {
   const granted = await chrome.permissions.getAll();
-  const hosts = [.../* @__PURE__ */ new Set([...STATIC_HOSTS, ...granted.origins ?? []])];
+  const hosts = [.../* @__PURE__ */ new Set([...STATIC_HOSTS, ...(granted.origins ?? []).filter(isCapturePattern)])];
   const tabs = await chrome.tabs.query({ url: hosts });
   for (const tab of tabs) {
     if (tab.id === void 0 || tab.discarded) continue;
@@ -371,12 +404,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void withModels(() => forgetModel(tabId));
   const keys = chrome.storage.session.getKeys ? chrome.storage.session.getKeys() : chrome.storage.session.get(null).then(Object.keys);
   void keys.then((names) => {
-    const captionKeys = names.filter((key) => key.startsWith(`captions:${tabId}:`));
+    const captionKeys = names.filter((key) => key.startsWith(`captions:${tabId}:`) || key.startsWith(`recap-owner:${tabId}:`));
     return chrome.storage.session.remove([framesKey(tabId), ...captionKeys]);
   });
 });
 chrome.tabs.onUpdated.addListener((tabId, change) => {
-  if (change.status !== "loading") return;
+  if (change.status !== "loading" && !change.url) return;
+  void withModels(() => forgetModel(tabId));
   frameChain = frameChain.then(() => chrome.storage.session.remove(framesKey(tabId))).catch(() => void 0);
 });
 chrome.commands.onCommand.addListener((command, tab) => {

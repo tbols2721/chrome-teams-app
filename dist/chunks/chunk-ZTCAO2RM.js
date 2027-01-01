@@ -490,8 +490,35 @@ function notesPlainText(text) {
 }
 
 // src/core/participants.ts
+var MAX_PARTICIPANTS = 2e3;
+var MAX_TEXT = 200;
+function clean(text) {
+  return (text ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT);
+}
 function nameKey(name) {
   return name.toLowerCase().replace(/\s+/g, " ").trim();
+}
+function sanitizeParticipants(value) {
+  if (!Array.isArray(value)) return [];
+  const result = [];
+  for (const item of value.slice(0, MAX_PARTICIPANTS)) {
+    if (typeof item !== "object" || item === null) continue;
+    const record = item;
+    const name = typeof record.name === "string" ? clean(record.name) : "";
+    if (!name) continue;
+    const participant = { name };
+    for (const key of ["email", "role", "firstJoin", "lastLeave", "duration"]) {
+      const text = typeof record[key] === "string" ? clean(record[key]) : "";
+      if (text) participant[key] = text;
+    }
+    if (record.status === "joined" || record.status === "invited") participant.status = record.status;
+    if (Array.isArray(record.details)) {
+      const details = record.details.filter((detail) => typeof detail === "string").map(clean).filter(Boolean);
+      if (details.length > 0) participant.details = details.slice(0, 6);
+    }
+    result.push(participant);
+  }
+  return result;
 }
 function listParticipants(participants, speakerNames) {
   const spoken = new Set(speakerNames.map(nameKey));
@@ -538,9 +565,12 @@ export {
   formatDuration,
   isoDate,
   isoClock,
+  SCHEMA_VERSION,
   buildTranscript,
   isTranscript,
   speakerName,
+  MAX_PARTICIPANTS,
+  sanitizeParticipants,
   listParticipants,
   participantLine,
   participantSection,

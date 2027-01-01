@@ -204,7 +204,7 @@ function selectors(value: unknown): CustomSelectors | null {
 
 export function sanitizeSettings(raw: unknown): Settings {
   const source = isRecord(raw) ? raw : {};
-  const aliases: Record<string, string> = {};
+  const aliases: Record<string, string> = Object.create(null);
   if (isRecord(source.aliases)) {
     for (const [name, alias] of Object.entries(source.aliases)) {
       if (typeof alias === 'string' && alias.trim() && name.length <= 200) aliases[name] = alias.trim().slice(0, 200);

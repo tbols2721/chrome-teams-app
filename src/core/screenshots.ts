@@ -7,6 +7,8 @@ import type { Block } from './transforms';
 
 export interface Screenshot {
   id: string;
+  /** Local-only receipt minted by the worker when it stores a new image; never exported. */
+  receipt?: string;
   /** When the screenshot was taken (ms since 1970). */
   takenAt: number;
   /** The time in the meeting, on the same clock as the line times. Null when unknown. */
@@ -32,6 +34,13 @@ export function newShotId(now: number, random: () => number = Math.random): stri
   return `s${now.toString(36)}${Math.floor(random() * 0x100000).toString(36)}`;
 }
 
+/** A shot can precede the first caption. Keep that capture's identity when captions start. */
+export function shotMeeting(start: number, shots: Screenshot[], now = 0): string | undefined {
+  const first = shots.find(s => s.receipt)?.takenAt;
+  const when = first && (!start || first < start) ? first : start || now;
+  return when ? `rec-${when}` : undefined;
+}
+
 /** Checks stored or imported references. */
 export function sanitizeScreenshots(value: unknown): Screenshot[] {
   if (!Array.isArray(value)) return [];
@@ -49,6 +58,7 @@ export function sanitizeScreenshots(value: unknown): Screenshot[] {
       height: record.height,
       trigger: record.trigger === 'auto' ? 'auto' : 'manual',
     };
+    if (typeof record.receipt === 'string' && record.receipt.length === 36) shot.receipt = record.receipt;
     if (typeof record.sharer === 'string' && record.sharer.trim()) shot.sharer = record.sharer.trim().slice(0, 120);
     if (typeof record.data === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(record.data)) shot.data = record.data;
     result.push(shot);
