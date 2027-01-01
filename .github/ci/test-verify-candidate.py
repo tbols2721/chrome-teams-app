@@ -2,6 +2,8 @@
 """Synthetic Git/GitHub fixtures; never invoke real Git, gh or providers."""
 import importlib.util
 import json
+import os
+import tempfile
 from pathlib import Path
 import subprocess
 import unittest
@@ -197,6 +199,44 @@ class Tests(unittest.TestCase):
         f.push_race = True
         self.fail_closed(f)
         self.assertEqual(f.main, OTHER)
+
+    def test_real_local_git_lease_and_nonforce(self):
+        # Exercise Git's actual atomic-ref behavior against a synthetic bare
+        # repository. No GitHub or provider endpoint is contacted.
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source, remote = folder / "source", folder / "remote"
+            env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+            def git(*args, cwd=None, success=True):
+                result = subprocess.run(
+                    ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
+                     "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                     *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=15,
+                )
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                return result.stdout.strip()
+
+            git("init", "--bare", str(remote))
+            git("init", "-b", "main", str(source))
+            git("commit", "--allow-empty", "-m", "base", cwd=source)
+            base = git("rev-parse", "HEAD", cwd=source)
+            git("push", str(remote), "HEAD:refs/heads/main", cwd=source)
+            git("commit", "--allow-empty", "-m", "candidate", cwd=source)
+            candidate = git("rev-parse", "HEAD", cwd=source)
+            git("push", f"--force-with-lease={REF}:", str(remote), f"{candidate}:{REF}", cwd=source)
+            git("commit", "--allow-empty", "-m", "other", cwd=source)
+            other = git("rev-parse", "HEAD", cwd=source)
+            git("push", f"--force-with-lease={REF}:", str(remote), f"{other}:{REF}", cwd=source, success=False)
+            git("push", f"--force-with-lease={REF}:{other}", str(remote), f":{REF}", cwd=source, success=False)
+            self.assertEqual(git("rev-parse", REF, cwd=remote), candidate)
+            git("push", f"--force-with-lease={REF}:{candidate}", str(remote), f":{REF}", cwd=source)
+            git("checkout", "--detach", base, cwd=source)
+            git("commit", "--allow-empty", "-m", "concurrent main", cwd=source)
+            concurrent = git("rev-parse", "HEAD", cwd=source)
+            git("push", str(remote), "HEAD:refs/heads/main", cwd=source)
+            git("push", str(remote), f"{candidate}:refs/heads/main", cwd=source, success=False)
+            self.assertEqual(git("rev-parse", "refs/heads/main", cwd=remote), concurrent)
 
     def test_existing_branch_and_stale_base(self):
         f = Fixture()
