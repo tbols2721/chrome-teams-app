@@ -1,5 +1,15 @@
 "use strict";
 (() => {
+  // src/core/record-limits.ts
+  var MAX_FIELD = 8192;
+  var MAX_RECORD_LINES = 2e4;
+  var MAX_RECORD_BYTES = 4 * 1024 * 1024;
+
+  // src/shared/capture-boundary.ts
+  var TEAMS = /* @__PURE__ */ new Set(["https://teams.microsoft.com", "https://teams.cloud.microsoft", "https://gov.teams.microsoft.us", "https://dod.teams.microsoft.us"]);
+  var isTeamsOrigin = (origin) => TEAMS.has(origin);
+  var MAX_LOCAL_BYTES = 128 * 1024 * 1024;
+
   // src/core/time.ts
   var OFFSET_RE = /^(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,7}))?$/;
   var CLOCK_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp])\.?\s?[Mm]\.?$/;
@@ -367,6 +377,11 @@
   function newShotId(now, random = Math.random) {
     return `s${now.toString(36)}${Math.floor(random() * 1048576).toString(36)}`;
   }
+  function shotMeeting(start, shots2, now = 0) {
+    const first2 = shots2.find((s) => s.receipt)?.takenAt;
+    const when = first2 && (!start || first2 < start) ? first2 : start || now;
+    return when ? `rec-${when}` : void 0;
+  }
   function sanitizeScreenshots(value) {
     if (!Array.isArray(value)) return [];
     const result = [];
@@ -383,6 +398,7 @@
         height: record.height,
         trigger: record.trigger === "auto" ? "auto" : "manual"
       };
+      if (typeof record.receipt === "string" && record.receipt.length === 36) shot.receipt = record.receipt;
       if (typeof record.sharer === "string" && record.sharer.trim()) shot.sharer = record.sharer.trim().slice(0, 120);
       if (typeof record.data === "string" && /^data:image\/(jpeg|png|webp);base64,/.test(record.data)) shot.data = record.data;
       result.push(shot);
@@ -452,11 +468,15 @@
   var REDACTED = "[REDACTED]";
   var EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
   var PHONE_RE = /(?<![\w.])\+?\d[\d\s().-]{5,18}\d(?![\w])/g;
+  function ownAlias(aliases, name) {
+    const value = Object.hasOwn(aliases, name) ? aliases[name] : void 0;
+    return typeof value === "string" && value.trim() ? value.trim() : void 0;
+  }
   function applyAliases(transcript, aliases, anonymize) {
     const result = { ...transcript };
     const renamed = /* @__PURE__ */ new Map();
     result.speakers = result.speakers.map((speaker, index) => {
-      const name = anonymize ? `Speaker ${index + 1}` : aliases[speaker.name]?.trim() || speaker.name;
+      const name = anonymize ? `Speaker ${index + 1}` : ownAlias(aliases, speaker.name) || speaker.name;
       renamed.set(speaker.name.toLowerCase(), name);
       return { ...speaker, name };
     });
@@ -469,21 +489,20 @@
           const { email: _email, details: _details, ...rest } = participant;
           return { ...rest, name: spoken ?? `Participant ${others}` };
         }
-        return { ...participant, name: spoken ?? (aliases[participant.name]?.trim() || participant.name) };
+        return { ...participant, name: spoken ?? (ownAlias(aliases, participant.name) || participant.name) };
       });
     }
     if (result.screenshots) {
       result.screenshots = result.screenshots.map((shot) => {
         if (!shot.sharer) return shot;
         const { sharer, ...rest } = shot;
-        const name = renamed.get(sharer.toLowerCase()) ?? (anonymize ? void 0 : aliases[sharer]?.trim() || sharer);
+        const name = renamed.get(sharer.toLowerCase()) ?? (anonymize ? void 0 : ownAlias(aliases, sharer) || sharer);
         return name ? { ...rest, sharer: name } : rest;
       });
     }
     return result;
   }
-  function applyRedaction(transcript, rules) {
-    const result = { ...transcript };
+  function textRedactor(rules) {
     const invalid = [];
     const patterns = [];
     if (rules.email) patterns.push(EMAIL_RE);
@@ -517,7 +536,17 @@
       }
       return output;
     };
-    if (patterns.length === 0 && !rules.phone) return { transcript: result, count: 0, invalid };
+    return { redact, invalid, enabled: patterns.length > 0 || rules.phone, count: () => count };
+  }
+  function applyRedaction(transcript, rules) {
+    const result = { ...transcript };
+    const redactor = textRedactor(rules);
+    const { redact, invalid } = redactor;
+    if (!redactor.enabled) return { transcript: result, count: 0, invalid };
+    result.meeting = { ...result.meeting, title: redact(result.meeting.title), host: redact(result.meeting.host) };
+    result.speakers = result.speakers.map((speaker) => ({ ...speaker, name: redact(speaker.name) }));
+    result.capture = { ...result.capture, adapter: redact(result.capture.adapter), warnings: result.capture.warnings.map(redact) };
+    let removedEmails = 0;
     result.segments = result.segments.map((segment) => {
       const text = redact(segment.text);
       return text === segment.text ? segment : { ...segment, text };
@@ -530,10 +559,13 @@
         const next = { ...participant, name: redact(participant.name) };
         if (next.role) next.role = redact(next.role);
         if (next.details) next.details = next.details.map(redact);
+        if (next.firstJoin) next.firstJoin = redact(next.firstJoin);
+        if (next.lastLeave) next.lastLeave = redact(next.lastLeave);
+        if (next.duration) next.duration = redact(next.duration);
         if (next.email) {
           if (rules.email) {
             delete next.email;
-            count += 1;
+            removedEmails += 1;
           } else {
             next.email = redact(next.email);
           }
@@ -544,7 +576,7 @@
     if (result.screenshots) {
       result.screenshots = result.screenshots.map((shot) => shot.sharer ? { ...shot, sharer: redact(shot.sharer) } : shot);
     }
-    return { transcript: result, count, invalid };
+    return { transcript: result, count: redactor.count() + removedEmails, invalid };
   }
   var NO_FILTER = { speakers: null, fromMs: null, toMs: null, query: "" };
   function filterTranscript(transcript, filter) {
@@ -937,14 +969,14 @@
   function renderMarkdown(transcript, options) {
     const lines = [];
     if (options.header) {
-      lines.push(`# ${transcript.meeting.title}`, "");
-      for (const [label, value] of headerFields(transcript)) lines.push(`- **${label}:** ${value}`);
+      lines.push(`# ${mdEscape(transcript.meeting.title)}`, "");
+      for (const [label, value] of headerFields(transcript)) lines.push(`- **${label}:** ${mdEscape(value)}`);
       lines.push("");
       const people = participantsOf(transcript, options);
       if (people.length > 0) lines.push(`## Participants (${people.length})`, "", ...people.map((line) => `- ${mdEscape(line)}`), "");
     }
     const notes = noteSections({ ...transcript, meetingNotes: void 0 }, (title) => `## ${title}
-`, (text) => `- ${text}`);
+`, (text) => `- ${mdEscape(text)}`);
     if (transcript.meetingNotes) {
       const body = notesBlocks(transcript.meetingNotes).map(
         (block) => block.kind === "heading" ? `
@@ -961,13 +993,13 @@
       }
       const { block } = item;
       const time = options.timestamps && block.startMs !== null ? ` \`${formatShort(block.startMs)}\`` : "";
-      lines.push(`**${block.speaker}**${time}  `, block.text, "");
+      lines.push(`**${mdEscape(block.speaker)}**${time}  `, mdEscape(block.text), "");
     }
     return `${lines.join("\n").trimEnd()}
 `;
   }
   function mdEscape(text) {
-    return text.replace(/([\\`*_[\]<>#|])/g, "\\$1");
+    return text.replace(/\s+/gu, " ").trim().replace(/[\\\x60*_[\]<>#|!()~&@=]/g, "\\$&").replace(/^(?:[+-]|\d{1,9}[.)])(?=\s|$)|^(?:-{3,}|\+{3,})$/u, (mark) => mark.replace(/[.+-]/, "\\$&")).replace(/:(?=\/\/)/g, "\\:").replace(/(?<=[\p{L}\p{N}])\.(?=[\p{L}\p{N}])/gu, "\\.");
   }
   function compactHeader(transcript, options) {
     const parts = [`Meeting: ${transcript.meeting.title}`];
@@ -1061,7 +1093,8 @@ ${chunk.join("\n")}`
 
   // src/core/exporters/data.ts
   function renderJson(transcript) {
-    const data = transcript.screenshots ? { ...transcript, screenshots: transcript.screenshots.map(({ data: _data, ...shot }) => shot) } : transcript;
+    const { recordingId: _localId, ...capture2 } = transcript.capture;
+    const data = { ...transcript, capture: capture2, ...transcript.screenshots ? { screenshots: transcript.screenshots.map(({ takenAt, offsetMs: offsetMs2, width, height, sharer, trigger }) => ({ takenAt, offsetMs: offsetMs2, width, height, sharer, trigger })) } : {} };
     return `${JSON.stringify(data, null, 2)}
 `;
   }
@@ -1074,11 +1107,11 @@ ${chunk.join("\n")}`
     for (const segment of transcript.segments) {
       rows.push(
         [
-          String(segment.i),
+          Number.isSafeInteger(segment.i) && segment.i >= 0 ? String(segment.i) : "",
           csvText(formatShort(segment.startMs)),
           csvText(formatShort(segment.endMs)),
-          segment.startMs === null ? "" : String(segment.startMs),
-          segment.endMs === null ? "" : String(segment.endMs),
+          segment.startMs !== null && Number.isSafeInteger(segment.startMs) && segment.startMs >= 0 ? String(segment.startMs) : "",
+          segment.endMs !== null && Number.isSafeInteger(segment.endMs) && segment.endMs >= 0 ? String(segment.endMs) : "",
           csvText(speakerName(transcript, segment.speaker)),
           csvText(segment.text)
         ].join(",")
@@ -1278,6 +1311,7 @@ footer { margin-top: 28px; font-size: 12px; color: var(--quiet); }
       if (item.kind === "shot") {
         const caption = escape(shotCaption(item.shot, formatShort));
         if (!item.shot.data || !IMAGE.test(item.shot.data)) continue;
+        if (![item.shot.width, item.shot.height].every((n) => Number.isSafeInteger(n) && n > 0 && n <= MAX_SHOT_SIDE)) continue;
         parts.push(
           `<figure><img src="${item.shot.data}" width="${item.shot.width}" height="${item.shot.height}" alt="${caption}"><figcaption>${caption}</figcaption></figure>`
         );
@@ -1547,18 +1581,24 @@ ${parts.join("\n")}
   }
 
   // src/core/pipeline.ts
+  function redactionRules(settings2, policy2) {
+    return {
+      email: settings2.redactEmail || policy2.forceRedaction,
+      phone: settings2.redactPhone || policy2.forceRedaction,
+      custom: [...policy2.redactionPatterns, ...settings2.redactCustom]
+    };
+  }
   function prepare(model, settings2, policy2, filter = NO_FILTER, annotations) {
     let transcript = filterTranscript(model, filter);
     transcript = applyAliases(transcript, settings2.aliases, settings2.anonymize);
     if (annotations) transcript = withAnnotations(transcript, annotations, filter);
     if (settings2.anonymize) delete transcript.meetingNotes;
-    const result = applyRedaction(transcript, {
-      email: settings2.redactEmail || policy2.forceRedaction,
-      phone: settings2.redactPhone || policy2.forceRedaction,
-      custom: [...policy2.redactionPatterns, ...settings2.redactCustom]
-    });
+    const result = applyRedaction(transcript, redactionRules(settings2, policy2));
     if (policy2.participantsDisabled) delete result.transcript.participants;
     if (policy2.screenshotsDisabled) delete result.transcript.screenshots;
+    else if (result.transcript.screenshots) {
+      result.transcript.screenshots = result.transcript.screenshots.map(({ data: _inline, ...ref }) => ref);
+    }
     return { transcript: result.transcript, redactions: result.count, invalidPatterns: result.invalid };
   }
   function exportOptions(settings2) {
@@ -1822,7 +1862,7 @@ ${parts.join("\n")}
   }
   function sanitizeSettings(raw) {
     const source = isRecord2(raw) ? raw : {};
-    const aliases = {};
+    const aliases = /* @__PURE__ */ Object.create(null);
     if (isRecord2(source.aliases)) {
       for (const [name, alias] of Object.entries(source.aliases)) {
         if (typeof alias === "string" && alias.trim() && name.length <= 200) aliases[name] = alias.trim().slice(0, 200);
@@ -1917,13 +1957,52 @@ ${parts.join("\n")}
     return settings2.saveToLibrary && !policy2.libraryDisabled && !policy2.exportDisabled;
   }
 
+  // src/shared/store.ts
+  var SETTINGS_KEY = "settings";
+  async function loadSettings() {
+    const stored = await chrome.storage.local.get(SETTINGS_KEY);
+    return sanitizeSettings(stored[SETTINGS_KEY]);
+  }
+  async function saveSettings(patch) {
+    const current = await loadSettings();
+    const next = sanitizeSettings({ ...current, ...typeof patch === "function" ? patch(current) : patch });
+    await chrome.storage.local.set({ [SETTINGS_KEY]: next });
+    return next;
+  }
+  async function loadPolicyStrict() {
+    return sanitizePolicy(await chrome.storage.managed.get(null));
+  }
+  async function loadPolicy() {
+    try {
+      return await loadPolicyStrict();
+    } catch {
+      return DEFAULT_POLICY;
+    }
+  }
+  function onStoreChanged(callback) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && SETTINGS_KEY in changes || area === "managed") callback();
+    });
+  }
+
   // src/shared/actions.ts
+  async function clipboardAllowed() {
+    try {
+      const policy2 = await loadPolicyStrict();
+      return !policy2.clipboardDisabled && !policy2.exportDisabled;
+    } catch {
+      return false;
+    }
+  }
   async function copyText(text) {
+    if (!await clipboardAllowed()) return false;
     try {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
     }
+    if (location.protocol !== "chrome-extension:") return false;
+    if (!await clipboardAllowed()) return false;
     try {
       const area = document.createElement("textarea");
       area.value = text;
@@ -1947,9 +2026,7 @@ ${parts.join("\n")}
     link.href = url;
     link.download = rendered.filename;
     link.style.display = "none";
-    document.body.append(link);
     link.click();
-    link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 3e4);
   }
 
@@ -1965,31 +2042,6 @@ ${parts.join("\n")}
     } catch {
       return Promise.resolve(void 0);
     }
-  }
-
-  // src/shared/store.ts
-  var SETTINGS_KEY = "settings";
-  async function loadSettings() {
-    const stored = await chrome.storage.local.get(SETTINGS_KEY);
-    return sanitizeSettings(stored[SETTINGS_KEY]);
-  }
-  async function saveSettings(patch) {
-    const current = await loadSettings();
-    const next = sanitizeSettings({ ...current, ...typeof patch === "function" ? patch(current) : patch });
-    await chrome.storage.local.set({ [SETTINGS_KEY]: next });
-    return next;
-  }
-  async function loadPolicy() {
-    try {
-      return sanitizePolicy(await chrome.storage.managed.get(null));
-    } catch {
-      return DEFAULT_POLICY;
-    }
-  }
-  function onStoreChanged(callback) {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && SETTINGS_KEY in changes || area === "managed") callback();
-    });
   }
 
   // src/content/adapters/dom.ts
@@ -2528,9 +2580,9 @@ ${parts.join("\n")}
     '[data-tid="closed-captions-renderer"]'
   ];
   var SPEAKER_SEARCH_DEPTH = 8;
-  var MAX_CAPTION_LINES = 2e4;
+  var MAX_CAPTION_LINES = MAX_RECORD_LINES;
   function clean3(text) {
-    return (text ?? "").replace(/\s+/g, " ").trim();
+    return (text ?? "").slice(0, MAX_FIELD).replace(/\s+/g, " ").trim();
   }
   function words(text) {
     return text.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, "").split(/\s+/).filter((word) => word.length > 0);
@@ -2577,7 +2629,8 @@ ${parts.join("\n")}
   }
   function captionSpans(doc) {
     for (const selector of CAPTION_TEXT_SELECTORS) {
-      const found = [...doc.querySelectorAll(selector)];
+      const matches2 = doc.querySelectorAll(selector);
+      const found = Array.from({ length: Math.min(matches2.length, 256) }, (_, i) => matches2[i]);
       const outer = found.filter((element) => !found.some((other) => other !== element && other.contains(element)));
       if (outer.length > 0) return outer;
     }
@@ -2589,7 +2642,7 @@ ${parts.join("\n")}
       const author = queryFirst2(current, CAPTION_AUTHOR_SELECTORS);
       if (author) {
         if (captionCount(current) > 1) break;
-        return clean3(author.textContent) || null;
+        return clean3(author.textContent).slice(0, 256) || null;
       }
       current = current.parentElement;
     }
@@ -2597,7 +2650,7 @@ ${parts.join("\n")}
     let speaker = null;
     for (const selector of CAPTION_AUTHOR_SELECTORS) {
       for (const author of doc.querySelectorAll(selector)) {
-        if (author.compareDocumentPosition(span) & 4) speaker = clean3(author.textContent) || speaker;
+        if (author.compareDocumentPosition(span) & 4) speaker = clean3(author.textContent).slice(0, 256) || speaker;
       }
       if (speaker) return speaker;
     }
@@ -2623,6 +2676,7 @@ ${parts.join("\n")}
     paused = false;
     hadPause = false;
     full = false;
+    textChars = 0;
     get count() {
       return this.lines.length;
     }
@@ -2656,7 +2710,7 @@ ${parts.join("\n")}
       return this.lines.slice(-count).map((line) => ({ ...line }));
     }
     setTitle(title) {
-      if (title && !this.title) this.title = title;
+      if (title && !this.title) this.title = title.slice(0, 512);
     }
     /** While paused, the recorder ignores new lines and changes, also after the pause ends. */
     setPaused(paused) {
@@ -2702,7 +2756,7 @@ ${parts.join("\n")}
           this.lines.splice(this.lines.indexOf(line) + 1, 0, fresh);
           binding.line = fresh;
         } else {
-          line.text = text;
+          if (!this.changeText(line, text)) continue;
           line.lastChange = this.now();
           if (!line.speaker && speaker) line.speaker = speaker;
         }
@@ -2759,7 +2813,7 @@ ${parts.join("\n")}
             if (match >= 0) {
               const line = this.lines[match];
               if (normalized(item.text).startsWith(normalized(line.text)) && item.text.length > line.text.length) {
-                line.text = item.text;
+                this.changeText(line, item.text);
                 changed = true;
               }
               this.bound.set(item.span, { line, seen: item.text });
@@ -2807,7 +2861,7 @@ ${parts.join("\n")}
           const item = items[at];
           const grows = normalized(item.text).startsWith(normalized(line.text)) && item.text.length > line.text.length;
           if (item.text !== line.text && (atEnd && at === overlap - 1 || grows)) {
-            line.text = item.text;
+            this.changeText(line, item.text);
             line.lastChange = this.now();
             changed = true;
           }
@@ -2827,11 +2881,22 @@ ${parts.join("\n")}
       }
       return changed;
     }
+    changeText(line, text) {
+      const chars = this.textChars - line.text.length + text.length;
+      if (chars > 1e6) {
+        this.full = true;
+        return false;
+      }
+      this.textChars = chars;
+      line.text = text;
+      return true;
+    }
     newLine(speaker, text, early) {
-      if (this.lines.length >= MAX_CAPTION_LINES) {
+      if (this.lines.length >= MAX_CAPTION_LINES || this.textChars + text.length > 1e6) {
         this.full = true;
         return null;
       }
+      this.textChars += text.length;
       const time = this.now();
       if (this.startedAt === 0) this.startedAt = time;
       return { id: this.nextId++, speaker, text, firstSeen: time, lastChange: time, ...early ? { early } : {} };
@@ -2852,6 +2917,7 @@ ${parts.join("\n")}
     /** Deletes the recorded lines. The lines on the screen now are not recorded again. */
     clear() {
       this.lines = [];
+      this.textChars = 0;
       for (const binding of this.bound.values()) binding.line = null;
       this.startedAt = 0;
       this.updatedAt = 0;
@@ -2877,6 +2943,7 @@ ${parts.join("\n")}
     restore(snapshot) {
       this.bound.clear();
       this.lines = snapshot.lines.map((line) => ({ ...line }));
+      this.textChars = this.lines.reduce((total, line) => total + line.text.length, 0);
       this.nextId = this.lines.reduce((max, line) => Math.max(max, line.id), 0) + 1;
       this.startedAt = snapshot.startedAt;
       this.updatedAt = snapshot.updatedAt;
@@ -2895,16 +2962,32 @@ ${parts.join("\n")}
   }
 
   // src/shared/screenshots.ts
+  var receiptKey = (id) => "shot-receipt:v1:" + id;
   var ORPHAN_SHOT_MS = 2 * 864e5;
   var IMAGE2 = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+  function matches(value, meeting, ref) {
+    const v = value;
+    return !!v && v.meeting === meeting && v.receipt === ref.receipt;
+  }
+  async function owned(refs, meeting) {
+    const candidates = refs.filter((r) => typeof r.receipt === "string" && r.receipt.length === 36);
+    if (!candidates.length) return [];
+    const receipts = await chrome.storage.local.get(candidates.map((r) => receiptKey(r.id)));
+    return candidates.filter((r) => matches(receipts[receiptKey(r.id)], meeting, r));
+  }
+  var SHOT_NOTICE = "Some screenshots are unavailable and are not exported. Older images without proof of capture are not shown or changed.";
   async function withShotImages(transcript) {
     if (!transcript.screenshots || transcript.screenshots.length === 0) return transcript;
-    const keys = transcript.screenshots.map((shot) => shotKey(shot.id));
+    const meeting = transcript.capture.recordingId;
+    if (!meeting || transcript.capture.method !== "captions") return { ...transcript, screenshots: [] };
+    const verified = await owned(transcript.screenshots, meeting);
+    if (!verified.length) return { ...transcript, screenshots: [] };
+    const keys = verified.flatMap((shot) => [shotKey(shot.id), receiptKey(shot.id)]);
     const stored = await chrome.storage.local.get(keys);
     const screenshots = [];
-    for (const shot of transcript.screenshots) {
+    for (const shot of verified) {
       const data = stored[shotKey(shot.id)];
-      if (typeof data === "string" && IMAGE2.test(data)) screenshots.push({ ...shot, data });
+      if (matches(stored[receiptKey(shot.id)], meeting, shot) && typeof data === "string" && IMAGE2.test(data)) screenshots.push({ ...shot, data });
     }
     return { ...transcript, screenshots };
   }
@@ -3375,7 +3458,7 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       this.captionsPause = el("button", { text: "Pause", on: { click: handlers.onCaptionsPause } });
       const captionsClear = el("button", {
         text: "Clear",
-        title: "Delete the recorded caption lines",
+        title: "Clear this tab\u2019s live buffer (keeps saved meetings)",
         on: { click: handlers.onCaptionsClear }
       });
       const screenshot = el("button", {
@@ -3400,7 +3483,7 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       this.previous = el("div", { class: "captions", hidden: true }, [
         this.previousLabel,
         el("button", { text: "Save", title: "Download the earlier meeting in the default format", on: { click: handlers.onPreviousDownload } }),
-        el("button", { text: "Delete", on: { click: handlers.onPreviousDelete } })
+        el("button", { text: "Clear tab copy", on: { click: handlers.onPreviousDelete } })
       ]);
       this.turnOn = el("button", { class: "primary", text: "Turn on captions", on: { click: handlers.onTurnOnCaptions } });
       this.captionsOff = el("div", { class: "alert", hidden: true, attrs: { role: "alert" } }, [
@@ -3516,6 +3599,11 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       if (!copy) return;
       copy.dataset.locked = locked ? "1" : "";
       copy.disabled = locked;
+      this.retry.disabled = locked;
+      if (locked) {
+        this.retryAction = null;
+        this.retry.hidden = true;
+      }
     }
   };
 
@@ -3551,6 +3639,7 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
   var captionLiveTimer;
   var captionsAbsentSince = 0;
   var previousRecording = null;
+  var restoredRecording = false;
   var participants = [];
   var participantTimer;
   var shots = [];
@@ -3572,6 +3661,30 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
   var alerted = /* @__PURE__ */ new Map();
   var matcher = null;
   var isTop = window === window.top;
+  var meetingFrame = isTeamsOrigin(location.origin) && Array.from(location.ancestorOrigins).every(isTeamsOrigin);
+  var recordingRoute = location.href;
+  function checkRoute() {
+    if (recordingRoute === location.href) return;
+    recordingRoute = location.href;
+    abort?.abort();
+    recorder.clear();
+    restoredRecording = false;
+    previousRecording = null;
+    participants = [];
+    shots = [];
+    savedRecap = null;
+    pushed = null;
+    networkRows = null;
+    panel = null;
+    endHandled = false;
+    captionsAbsentSince = 0;
+    captionsLive = false;
+    callSeen = false;
+    alerted.clear();
+    lastReport = "";
+    widget?.hide();
+  }
+  window.navigation?.addEventListener("currententrychange", checkRoute);
   function frameState() {
     return {
       found: panel !== null,
@@ -3598,17 +3711,17 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
             report();
           },
           onCaptionsClear: () => {
-            if (recorder.count > 0) void send({ type: "library-delete", ids: [transcriptId(captionModel())] });
+            checkRoute();
             clearTimeout(librarySaveTimer);
             librarySaveTimer = void 0;
             recorder.clear();
+            restoredRecording = false;
             participants = [];
-            if (shots.length > 0) void send({ type: "screenshot-delete", ids: shots.map((shot) => shot.id) });
             shots = [];
             clearTimeout(captionSaveTimer);
             captionSaveTimer = void 0;
             void send({ type: "captions-clear" });
-            widget?.setStatus("The recorded caption lines are deleted. New lines are recorded.");
+            widget?.setStatus("Live captions cleared. To delete a saved meeting, use Saved meetings in the side panel.");
             report();
           },
           onScreenshot: () => {
@@ -3623,15 +3736,13 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
           },
           onPreviousDownload: () => {
             const snapshot = previousRecording;
-            if (snapshot) void runQuick("download", () => captionModel(snapshot));
+            if (snapshot) reviewRecording(captionModel(snapshot));
           },
           onPreviousDelete: () => {
-            if (previousRecording) void send({ type: "library-delete", ids: [transcriptId(captionModel(previousRecording))] });
-            const earlierShots = previousRecording?.screenshots ?? [];
-            if (earlierShots.length > 0) void send({ type: "screenshot-delete", ids: earlierShots.map((shot) => shot.id) });
+            checkRoute();
             previousRecording = null;
             void send({ type: "captions-save", snapshot: null, previous: true });
-            widget?.setStatus("The earlier recording is deleted.");
+            widget?.setStatus("Earlier tab copy cleared. Saved meetings can only be deleted in the side panel.");
             report();
           },
           onTurnOnCaptions: () => void captionsOn(),
@@ -3654,7 +3765,7 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       void send({ type: "panel-state", state });
     }
     const captionsOn2 = captionCaptureOn(settings, policy);
-    const visible2 = (state.found || captionsOn2 && (state.captions > 0 || captionsLive || previousRecording !== null || captionsOffShown)) && settings.showWidget && !policy.exportDisabled;
+    const visible2 = (state.found || captionsOn2 && (state.captions > 0 || captionsLive || previousRecording !== null || captionsOffShown)) && meetingFrame && settings.showWidget && !policy.exportDisabled;
     if (visible2) {
       const current = ensureWidget();
       current.lockCopy(policy.clipboardDisabled);
@@ -3686,6 +3797,8 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     }, wait2);
   }
   function scanCaptions() {
+    checkRoute();
+    if (!meetingFrame) return;
     lastCaptionScan = Date.now();
     if (!captionCaptureOn(settings, policy)) return;
     const live = CaptionRecorder.present(document);
@@ -3714,11 +3827,13 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       checkKeywords();
     }
   }
-  function saveToLibrary(ended = endHandled) {
+  async function saveToLibrary(ended = endHandled) {
     clearTimeout(librarySaveTimer);
     librarySaveTimer = void 0;
-    if (recorder.count === 0 || !libraryOn(settings, policy) || !contextValid()) return;
-    void send({ type: "library-save", model: captionModel(), ended });
+    if (recorder.count === 0 || !libraryOn(settings, policy) || !contextValid()) return false;
+    const response = await send({ type: "library-save", model: captionModel(), ended });
+    if (!response?.ok) widget?.setStatus(response?.error || "Meeting not saved. Export the tab copy before closing.", "error");
+    return response?.ok === true;
   }
   function scheduleLibrarySave() {
     if (librarySaveTimer !== void 0 || !libraryOn(settings, policy)) return;
@@ -3780,12 +3895,15 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
   function meetingEnded() {
     endHandled = true;
     saveCaptionsNow();
-    saveToLibrary(true);
     const lines = recorder.count;
-    const where = libraryOn(settings, policy) ? "in Saved meetings in the side panel" : "in this tab until the browser closes";
-    ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are saved ${where}.`, "good");
+    const route = location.href;
+    void saveToLibrary(true).then((saved) => {
+      if (location.href !== route || !endHandled) return;
+      if (saved) ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are saved in Saved meetings in the side panel.`, "good");
+      else ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are in this tab only. Export them before leaving.`, "error");
+    });
     report();
-    if (settings.downloadOnEnd && !policy.exportDisabled) {
+    if (!restoredRecording && settings.downloadOnEnd && !policy.exportDisabled) {
       if (settings.noticeAccepted) {
         const model = captionModel();
         void runQuick("download", () => model);
@@ -3822,38 +3940,41 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     void send({ type: "captions-save", snapshot: previousRecording, previous: true });
     endHandled = false;
     recorder.clear();
+    restoredRecording = false;
     participants = [];
     shots = [];
     lastShotSignature = null;
     recorder.setPaused(false);
     widget?.setStatus("A new meeting started. The earlier recording is kept until you save or delete it.");
   }
-  function newMeetingByUser() {
+  async function newMeetingByUser() {
     const lines = recorder.count;
     captionsAbsentSince = 0;
     captionsOffDismissed = false;
     alerted.clear();
     if (lines === 0) return { ok: true, lines: 0, saved: false };
-    const saved = libraryOn(settings, policy) && contextValid();
+    const route = location.href;
+    const backup = { ...recorder.snapshot(), participants, screenshots: shots };
+    const saving = saveToLibrary(true);
     clearTimeout(captionSaveTimer);
     captionSaveTimer = void 0;
-    if (saved) {
-      saveToLibrary(true);
-    } else {
-      previousRecording = { ...recorder.snapshot(), participants, screenshots: shots };
-      void send({ type: "captions-save", snapshot: previousRecording, previous: true });
-    }
-    if (settings.downloadOnEnd && !policy.exportDisabled && settings.noticeAccepted) {
+    if (!restoredRecording && settings.downloadOnEnd && !policy.exportDisabled && settings.noticeAccepted) {
       const model = captionModel();
       void runQuick("download", () => model);
     }
     void send({ type: "captions-clear" });
     endHandled = false;
     recorder.clear();
+    restoredRecording = false;
     participants = [];
     shots = [];
     lastShotSignature = null;
     recorder.setPaused(false);
+    const saved = await saving;
+    if (!saved && location.href === route) {
+      previousRecording = backup;
+      void send({ type: "captions-save", snapshot: backup, previous: true });
+    }
     const result = { ok: true, lines, saved };
     widget?.setStatus(newMeetingText(result), "good");
     report();
@@ -3911,18 +4032,27 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     captionSaveTimer = setTimeout(saveCaptionsNow, CAPTION_SAVE_INTERVAL_MS);
   }
   async function restoreCaptions(adopted) {
+    const route = location.href;
+    if (!meetingFrame) return;
     if (!captionCaptureOn(settings, policy)) return;
     const stored = await send({ type: "captions-load" });
+    if (route !== location.href) return;
     if (isCaptionSnapshot(stored?.previous) && stored.previous.lines.length > 0) previousRecording = stored.previous;
     const saved = adopted && adopted.lines.length > 0 ? adopted : stored?.current;
     if (!isCaptionSnapshot(saved) || saved.lines.length === 0) return;
     if (Date.now() - saved.updatedAt > CAPTION_RESTORE_MAX_AGE_MS) return;
     recorder.restore(saved);
+    restoredRecording = true;
     participants = policy.participantsDisabled ? [] : sanitizeParticipants(saved.participants);
     shots = sanitizeScreenshots(saved.screenshots).map(({ data: _data, ...shot }) => shot);
     endHandled = saved.ended === true;
     captionsAbsentSince = saved.updatedAt;
     if (adopted) saveCaptionsNow();
+  }
+  function reviewRecording(model) {
+    void send({ type: "open-panel" });
+    void send({ type: "model-captured", model });
+    widget?.setStatus("Use Copy or Download in the extension side panel.");
   }
   function setAlertFloor() {
     alertFloor = recorder.nextLineId;
@@ -3953,7 +4083,7 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       adapter: "live-captions",
       warnings,
       complete: !source.hitLimit,
-      ...start > 0 ? { recordingId: `rec-${start}` } : {}
+      recordingId: shotMeeting(start, snapshot ? sanitizeScreenshots(snapshot.screenshots) : shots)
     }), people, pictures);
   }
   function withParticipants(model, people, pictures = []) {
@@ -3977,9 +4107,12 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     try {
       const takenAt = Date.now();
       const id = newShotId(takenAt);
-      const saved = await send({ type: "screenshot-save", id, image: frame.image, takenAt });
-      if (!saved?.ok) return { ok: false, error: "The screenshot was not saved. The browser storage can be full, or your organization disabled screenshots." };
-      shots = [...shots, { id, takenAt, offsetMs: null, width: frame.width, height: frame.height, trigger, ...found.sharer ? { sharer: found.sharer } : {} }];
+      const priorShots = shots;
+      const meeting = shotMeeting(recorder.startTime, shots, takenAt);
+      const saved = await send({ type: "screenshot-save", id, image: frame.image, takenAt, meeting });
+      if (!saved?.ok || !saved.receipt) return { ok: false, error: "The screenshot was not saved. The browser storage can be full, or your organization disabled screenshots." };
+      if (shots !== priorShots) return { ok: false, error: "The meeting changed before the screenshot was saved." };
+      shots = [...shots, { id, receipt: saved.receipt, takenAt, offsetMs: null, width: frame.width, height: frame.height, trigger, ...found.sharer ? { sharer: found.sharer } : {} }];
       lastShotSignature = frameSignature(found.source);
       if (trigger === "auto") lastAutoShotAt = takenAt;
       const what = trigger === "auto" ? "Automatic screenshot" : "Screenshot";
@@ -3998,6 +4131,8 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     }
   }
   function autoScreenshotTick() {
+    checkRoute();
+    if (!meetingFrame) return;
     if (!settings.autoScreenshots || policy.screenshotsDisabled || shooting || document.hidden && !captionsLive) return;
     const found = findShare(document, false);
     if (!found) {
@@ -4021,6 +4156,7 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     }, PARTICIPANT_SCAN_INTERVAL_MS);
   }
   function scanParticipants() {
+    if (!meetingFrame) return;
     if (policy.participantsDisabled) return;
     const read = readParticipants(document);
     if (read.length === 0) return;
@@ -4104,7 +4240,7 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       model = withParticipants(model, mergeParticipants(model.participants ?? [], participants));
     }
     const lines = model.segments.length;
-    const saving = lines > 0 && autoSaveRecap(model);
+    const saving = lines > 0 && await autoSaveRecap(model);
     if (lines === 0) {
       widget?.setStatus("The capture found no transcript lines.", "error");
     } else if (model.capture.method === "captions") {
@@ -4117,7 +4253,8 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     void send({ type: "model-captured", model });
     return model;
   }
-  function autoSaveRecap(model) {
+  async function autoSaveRecap(model) {
+    if (!meetingFrame) return false;
     if (model.capture.method !== "dom" && model.capture.method !== "network") return false;
     if (!model.capture.complete || !libraryOn(settings, policy)) return false;
     const next = {
@@ -4128,10 +4265,9 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       lines: model.segments.length
     };
     const replaces = recapToReplace(savedRecap, next);
-    void send({ type: "library-save", model, ended: true, ...replaces ? { replaces } : {} }).then((response) => {
-      if (response?.ok) savedRecap = next;
-    });
-    return true;
+    const response = await send({ type: "library-save", model, ended: true, ...replaces ? { replaces } : {} });
+    if (response?.ok && location.href === next.href) savedRecap = next;
+    return response?.ok === true;
   }
   async function confirmNotice(current) {
     if (settings.noticeAccepted) return true;
@@ -4140,6 +4276,13 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     return accepted;
   }
   async function runQuick(action, source) {
+    checkRoute();
+    if (!meetingFrame) return;
+    const route = location.href;
+    if (restoredRecording) {
+      reviewRecording(source ? source() : captionModel());
+      return;
+    }
     const current = ensureWidget();
     current.reveal();
     try {
@@ -4156,8 +4299,10 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       const annotations = await loadAnnotations(transcriptId(model)).catch(() => void 0);
       const prepared = prepare(model, settings, policy, void 0, annotations);
       const withImages = action === "download" && imageFormat(format) ? await withShotImages(prepared.transcript) : prepared.transcript;
+      if (route !== location.href) return;
       const rendered = renderExport(withImages, format, settings);
-      const suffix = model.capture.complete ? "" : " The transcript is not complete.";
+      const omitted = settings.screenshots && (withImages.screenshots?.length ?? 0) < (prepared.transcript.screenshots?.length ?? 0);
+      const suffix = (model.capture.complete ? "" : " The transcript is not complete.") + (omitted ? " " + SHOT_NOTICE : "");
       const label = getExporter(format).label;
       if (action === "download") {
         downloadRendered(rendered);
@@ -4197,6 +4342,8 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
     }
   }
   function onRequest(message, _sender, respond) {
+    checkRoute();
+    if (!meetingFrame && !["rx-capture", "rx-cancel"].includes(message.type)) return false;
     if (message.type === "rx-cancel") {
       abort?.abort();
       return false;
@@ -4208,9 +4355,9 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       return true;
     }
     if (message.type === "rx-new-meeting") {
-      const result = newMeetingByUser();
-      if (result.lines > 0) respond(result);
-      return false;
+      if (recorder.count === 0) return false;
+      void newMeetingByUser().then(respond);
+      return true;
     }
     const state = frameState();
     let ready2 = state.found || state.network || state.captions > 0;
@@ -4254,7 +4401,7 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
       saveCaptionsNow();
       saveToLibrary();
     });
-    if (isTop) meetingTimer = setInterval(checkMeeting, MEETING_CHECK_INTERVAL_MS);
+    if (isTop && meetingFrame) meetingTimer = setInterval(checkMeeting, MEETING_CHECK_INTERVAL_MS);
     setInterval(autoScreenshotTick, AUTO_SHOT_TICK_MS);
     pageObserver = new MutationObserver((records) => {
       if (!contextValid()) {
@@ -4276,12 +4423,14 @@ button.plain { border: none; background: none; padding: 0 4px; font-size: 16px; 
   if (!previousAlive) {
     let adopted = null;
     try {
-      const candidate = previousFlag?.captions?.() ?? null;
+      const candidate = previousFlag?.route === location.href ? previousFlag?.captions?.() ?? null : null;
       adopted = isCaptionSnapshot(candidate) ? candidate : null;
     } catch {
       adopted = null;
     }
-    const flag = { alive: contextValid, captions: () => recorder.count > 0 ? currentSnapshot() : null };
+    const flag = { get route() {
+      return recordingRoute;
+    }, alive: contextValid, captions: () => recorder.count > 0 ? currentSnapshot() : null };
     scope.recapExportLoaded = flag;
     for (const stale of document.querySelectorAll('[data-recap-export="widget"]')) stale.remove();
     init(adopted).catch((error) => {

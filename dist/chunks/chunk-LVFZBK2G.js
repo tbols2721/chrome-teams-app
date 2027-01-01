@@ -4,11 +4,11 @@ import {
   readAnswer,
   readOpenAIAnswer,
   transcriptDocument
-} from "./chunk-5TQ56PSW.js";
+} from "./chunk-R4M45X7O.js";
 import {
   AI_PROVIDERS,
   PROVIDERS
-} from "./chunk-QDUBCDHK.js";
+} from "./chunk-ZTCAO2RM.js";
 
 // src/shared/keys.ts
 function keyName(provider) {
@@ -60,7 +60,7 @@ async function claudeClient() {
   return claude;
 }
 async function openaiClient() {
-  openai ??= await import("./openai-PPZSGJ65.js");
+  openai ??= await import("./openai-RQ6LTSZW.js");
   return openai;
 }
 function preloadProvider(provider) {
@@ -70,15 +70,20 @@ function preloadProvider(provider) {
 }
 var MissingKeyError = class extends Error {
 };
-async function askProvider(provider, input, handlers, signal) {
+async function askProvider(provider, authorize, handlers, signal) {
   const key = await loadKey(provider);
   if (!key) throw new MissingKeyError("Add your API key in Options > Ask AI.");
-  const document = transcriptDocument(input.transcript);
   if (provider === "openai") {
-    const response = await (await openaiClient()).streamAnswer(key, buildOpenAIRequest(input), handlers, signal);
-    return readOpenAIAnswer(response, document, input.transcript);
+    const client2 = await openaiClient();
+    const input2 = await authorize();
+    const document2 = transcriptDocument(input2.transcript);
+    const response = await client2.streamAnswer(key, buildOpenAIRequest(input2), handlers, signal);
+    return readOpenAIAnswer(response, document2, input2.transcript);
   }
-  const message = await (await claudeClient()).streamAnswer(key, buildRequest(input), handlers, signal);
+  const client = await claudeClient();
+  const input = await authorize();
+  const document = transcriptDocument(input.transcript);
+  const message = await client.streamAnswer(key, buildRequest(input), handlers, signal);
   return readAnswer(message, document, input.model, input.transcript);
 }
 function askErrorText(provider, error) {

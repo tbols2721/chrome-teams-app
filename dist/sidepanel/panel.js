@@ -7,16 +7,19 @@ import {
   askProvider,
   loadKey,
   preloadProvider
-} from "../chunks/chunk-GGZ3TD3F.js";
+} from "../chunks/chunk-LVFZBK2G.js";
 import {
+  MAX_FIELD,
+  SHOT_NOTICE,
   imageFormat,
   loadAnnotations,
   loadIndex,
   loadItem,
   loadProjects,
+  recordBytes,
   saveAnnotations,
   withShotImages
-} from "../chunks/chunk-ST4U4OOO.js";
+} from "../chunks/chunk-5LGDL4BO.js";
 import {
   clear,
   el
@@ -26,6 +29,7 @@ import {
   DEFAULT_POLICY,
   DEFAULT_SETTINGS,
   EXPORTERS,
+  MAX_SCREENSHOTS,
   NO_FILTER,
   aiModelOf,
   aiOn,
@@ -37,18 +41,20 @@ import {
   getExporter,
   libraryOn,
   loadPolicy,
+  loadPolicyStrict,
   loadSettings,
   newMeetingText,
   onStoreChanged,
+  ownAlias,
   providerAllowed,
   renderText,
   resolveFormat,
   saveSettings,
   send,
   shotCaption,
-  shotKey,
-  speakerStats
-} from "../chunks/chunk-HIJ6B2WB.js";
+  speakerStats,
+  textRedactor
+} from "../chunks/chunk-ZGT3CCAX.js";
 import {
   LINE_ACTIONS,
   QUICK_ACTIONS,
@@ -59,7 +65,7 @@ import {
   linePrompt,
   quickPrompt,
   stopNote
-} from "../chunks/chunk-5TQ56PSW.js";
+} from "../chunks/chunk-R4M45X7O.js";
 import {
   LIBRARY_INDEX_KEY,
   MAX_NOTES,
@@ -73,11 +79,13 @@ import {
   segmentKey,
   transcriptId,
   withAnnotations
-} from "../chunks/chunk-IZ4A43WR.js";
+} from "../chunks/chunk-HICVFTOT.js";
 import {
   MAX_MEETING_NOTES,
+  MAX_PARTICIPANTS,
   NOTES_TEMPLATES,
   PROVIDERS,
+  SCHEMA_VERSION,
   buildTranscript,
   formatDuration,
   formatShort,
@@ -92,24 +100,31 @@ import {
   parseTimestamp,
   participantLine,
   quickQuestions,
+  sanitizeParticipants,
   speakerName
-} from "../chunks/chunk-QDUBCDHK.js";
+} from "../chunks/chunk-ZTCAO2RM.js";
 import "../chunks/chunk-TRK4YWUA.js";
 import "../chunks/chunk-NZLE2WMY.js";
 
 // src/core/pipeline.ts
+function redactionRules(settings, policy) {
+  return {
+    email: settings.redactEmail || policy.forceRedaction,
+    phone: settings.redactPhone || policy.forceRedaction,
+    custom: [...policy.redactionPatterns, ...settings.redactCustom]
+  };
+}
 function prepare(model, settings, policy, filter3 = NO_FILTER, annotations2) {
   let transcript = filterTranscript(model, filter3);
   transcript = applyAliases(transcript, settings.aliases, settings.anonymize);
   if (annotations2) transcript = withAnnotations(transcript, annotations2, filter3);
   if (settings.anonymize) delete transcript.meetingNotes;
-  const result = applyRedaction(transcript, {
-    email: settings.redactEmail || policy.forceRedaction,
-    phone: settings.redactPhone || policy.forceRedaction,
-    custom: [...policy.redactionPatterns, ...settings.redactCustom]
-  });
+  const result = applyRedaction(transcript, redactionRules(settings, policy));
   if (policy.participantsDisabled) delete result.transcript.participants;
   if (policy.screenshotsDisabled) delete result.transcript.screenshots;
+  else if (result.transcript.screenshots) {
+    result.transcript.screenshots = result.transcript.screenshots.map(({ data: _inline, ...ref }) => ref);
+  }
   return { transcript: result.transcript, redactions: result.count, invalidPatterns: result.invalid };
 }
 function exportOptions(settings) {
@@ -127,11 +142,11 @@ function buildFilename(template, transcript, format2) {
   const exporter = getExporter(format2);
   const stamp = transcript.meeting.start ?? transcript.capture.capturedAt;
   const date = isoDate(stamp) || "undated";
-  const time = isoClock(stamp);
+  const time2 = isoClock(stamp);
   const values = {
     title: transcript.meeting.title,
     date,
-    time,
+    time: time2,
     format: format2
   };
   const base = template.replace(/\{(\w+)\}/g, (whole, key) => values[key] ?? whole).replace(ILLEGAL, " ").replace(/[\s_]+/g, "_").replace(/^[._-]+|[._-]+$/g, "").slice(0, 120);
@@ -153,12 +168,23 @@ function renderExport(prepared, format2, settings) {
 }
 
 // src/shared/actions.ts
+async function clipboardAllowed() {
+  try {
+    const policy = await loadPolicyStrict();
+    return !policy.clipboardDisabled && !policy.exportDisabled;
+  } catch {
+    return false;
+  }
+}
 async function copyText(text) {
+  if (!await clipboardAllowed()) return false;
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
   }
+  if (location.protocol !== "chrome-extension:") return false;
+  if (!await clipboardAllowed()) return false;
   try {
     const area = document.createElement("textarea");
     area.value = text;
@@ -182,9 +208,7 @@ function downloadRendered(rendered) {
   link.href = url;
   link.download = rendered.filename;
   link.style.display = "none";
-  document.body.append(link);
   link.click();
-  link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 3e4);
 }
 
@@ -362,6 +386,10 @@ function requestTurns(stored, question) {
   const head = all.slice(0, 2);
   return [...head, ...tail];
 }
+async function scopeDigest(scope) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope));
+  return Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, "0")).join("");
+}
 var ChatView = class {
   constructor(deps) {
     this.deps = deps;
@@ -413,6 +441,11 @@ var ChatView = class {
   availability = { ready: false, message: "" };
   loadToken = 0;
   quickKey = "";
+  copyAllowed = true;
+  setCopyAllowed(allowed) {
+    this.copyAllowed = allowed;
+    for (const button of this.log.querySelectorAll("button.copy-answer")) button.disabled = !allowed;
+  }
   /** Why a question cannot go now, or ready. */
   setAvailability(availability) {
     this.availability = availability;
@@ -432,7 +465,20 @@ var ChatView = class {
     this.render();
   }
   /** A question from the line menu or a quick action. label is what the chat shows. The answer, or null. */
-  async ask(question, label = question) {
+  preparing = false;
+  async ask(question, label = question, makeQuestion) {
+    if (this.preparing) return null;
+    this.preparing = true;
+    try {
+      return await this.askReady(question, label, makeQuestion);
+    } catch (error) {
+      this.status.textContent = error instanceof Error ? error.message : "Could not verify your privacy settings.";
+      return null;
+    } finally {
+      this.preparing = false;
+    }
+  }
+  async askReady(question, label, makeQuestion) {
     if (this.running) {
       this.status.textContent = "Wait for the answer, or select Stop.";
       return null;
@@ -441,22 +487,45 @@ var ChatView = class {
       this.status.textContent = this.availability.message;
       return null;
     }
-    const context = this.deps.context();
-    if (!context) return null;
-    if (!await this.deps.confirmSend()) {
+    const selected = this.deps.context();
+    const context = await this.deps.freshContext();
+    if (!selected || !context || this.id !== context.id || selected.id !== context.id || selected.provider !== context.provider) {
+      this.status.textContent = "The meeting, provider, or policy changed. Review the settings and ask again.";
+      return null;
+    }
+    if (!await this.deps.confirmSend(context.provider)) {
       if (!this.input.value.trim() && label === question) this.input.value = question;
       return null;
     }
     const id = context.id;
     const history = id === this.id ? this.turns : context.keep ? await loadChat(id) : [];
     const userTurn = { role: "user", text: question, label, at: Date.now() };
-    const input = {
-      transcript: context.transcript,
-      project: context.project,
-      turns: requestTurns(history, question),
-      model: context.model,
-      effort: context.effort,
-      webSearch: context.webSearch
+    let keep = false;
+    let scope = "";
+    const authorize = async () => {
+      const current2 = await this.deps.freshContext();
+      if (!current2 || this.id !== id || current2.id !== id || current2.provider !== context.provider) {
+        throw new Error("The meeting, provider, or policy changed. Review the settings and ask again.");
+      }
+      scope = await scopeDigest(current2.scope);
+      const final = await this.deps.freshContext();
+      if (!final || this.id !== id || final.id !== id || final.scope !== current2.scope || !final.noticeAccepted) {
+        throw new Error("Privacy settings changed. Review them and ask again.");
+      }
+      keep = final.keep;
+      userTurn.scope = scope;
+      userTurn.text = final.redact(makeQuestion ? makeQuestion(final) : question);
+      userTurn.label = final.redact(label);
+      const boundary = history.map((turn) => turn.scope !== scope).lastIndexOf(true);
+      const turns = requestTurns(history.slice(boundary + 1), userTurn.text).map((turn) => ({ ...turn, text: final.redact(turn.text) }));
+      return {
+        transcript: final.transcript,
+        project: final.project,
+        turns,
+        model: final.model,
+        effort: final.effort,
+        webSearch: final.webSearch
+      };
     };
     const controller = new AbortController();
     this.running = { id, controller };
@@ -472,7 +541,7 @@ var ChatView = class {
     try {
       const answer = await askProvider(
         context.provider,
-        input,
+        authorize,
         {
           onText: (text) => {
             if (this.id !== id) return;
@@ -486,8 +555,8 @@ var ChatView = class {
         },
         controller.signal
       );
-      const turns = [...history, userTurn, { role: "assistant", answer, at: Date.now() }];
-      if (context.keep) await saveChat(id, turns);
+      const turns = [...history, userTurn, { role: "assistant", answer, at: Date.now(), scope }];
+      if (keep) await saveChat(id, turns);
       if (this.id === id) {
         this.turns = turns;
         this.status.textContent = "";
@@ -586,7 +655,7 @@ var ChatView = class {
       } else {
         if (turn.answer.cost === null) unpriced += turn.answer.inputTokens + turn.answer.outputTokens;
         else cost += turn.answer.cost;
-        this.log.append(this.renderAnswer(turn.answer));
+        this.log.append(this.renderAnswer(turn.answer, turn.scope));
       }
     }
     if (this.turns.length === 0) {
@@ -604,7 +673,7 @@ var ChatView = class {
     this.renderControls();
     this.scrollToEnd();
   }
-  renderAnswer(answer) {
+  renderAnswer(answer, scope) {
     const text = el("div", { class: "answer-text" });
     for (const part of answer.parts) {
       text.append(part.text);
@@ -645,10 +714,11 @@ ${source.quote}`,
     meta.push(costText(answer));
     const note2 = stopNote(answer.stopReason);
     const copy = el("button", {
-      class: "tool",
+      class: "tool copy-answer",
+      disabled: !this.copyAllowed,
       text: "Copy",
       on: {
-        click: () => void this.deps.copy(answerText(answer)).then((ok) => {
+        click: () => void this.deps.copy(answerText(answer), scope).then((ok) => {
           this.status.textContent = ok ? "Copied the answer." : "The browser refused the copy.";
         })
       }
@@ -896,6 +966,12 @@ var ConversationView = class {
   askHint = "";
   /** The menu of questions, under the line it is for. */
   menu;
+  copyAllowed = true;
+  setCopyAllowed(allowed) {
+    this.copyAllowed = allowed;
+    const button = this.menu.querySelector(".copy-quote");
+    if (button) button.disabled = !allowed;
+  }
   menuLine = null;
   /**
    * Turns the line menu on or off. Off, a click on a line does nothing.
@@ -996,7 +1072,7 @@ var ConversationView = class {
       ),
       el("div", { class: "row note-row" }, [question, el("button", { text: "Ask", on: { click: askOwn } })]),
       el("div", { class: "row" }, [
-        el("button", { text: "Copy quote", on: { click: () => this.menuLine && this.handlers.onQuote?.(this.menuLine) } }),
+        el("button", { text: "Copy quote", class: "copy-quote", disabled: !this.copyAllowed, on: { click: () => this.menuLine && this.handlers.onQuote?.(this.menuLine) } }),
         el("button", { text: "Close", on: { click: () => this.closeMenu() } })
       ])
     );
@@ -1117,13 +1193,13 @@ var ConversationView = class {
     elements.action?.setAttribute("aria-pressed", String(elements.row.mark === "action"));
   }
   make(row, query) {
-    const time = el("span", { class: row.early ? "time early" : "time", text: row.time });
-    if (row.early) time.title = EARLY_TITLE;
+    const time2 = el("span", { class: row.early ? "time early" : "time", text: row.time });
+    if (row.early) time2.title = EARLY_TITLE;
     const speaker = el("span", { class: speakerClass(row.speakerIndex), text: row.speaker });
     const text = el("div", { class: "text" });
     fillMarked(text, row.text, query);
     const tools = el("span", { class: "tools" });
-    const elements = { root: tools, time, speaker, text, star: null, action: null, row, query };
+    const elements = { root: tools, time: time2, speaker, text, star: null, action: null, row, query };
     if (row.kind === "note") {
       tools.append(
         el("button", {
@@ -1153,13 +1229,13 @@ var ConversationView = class {
       tools.append(elements.star, elements.action);
       this.setMarkButtons(elements);
     }
-    elements.root = el("div", { class: lineClass(row) }, [el("div", { class: "meta" }, [time, speaker, tools]), text]);
+    elements.root = el("div", { class: lineClass(row) }, [el("div", { class: "meta" }, [time2, speaker, tools]), text]);
     if (row.kind !== "note") {
-      time.setAttribute("role", "button");
-      time.setAttribute("tabindex", "0");
-      time.setAttribute("aria-label", `Ask AI about the line at ${row.time}`);
-      time.addEventListener("click", () => this.openMenu(elements));
-      time.addEventListener("keydown", (event) => {
+      time2.setAttribute("role", "button");
+      time2.setAttribute("tabindex", "0");
+      time2.setAttribute("aria-label", `Ask AI about the line at ${row.time}`);
+      time2.addEventListener("click", () => this.openMenu(elements));
+      time2.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           this.openMenu(elements);
@@ -1249,7 +1325,20 @@ function scheduleRender(liveOnly = false) {
 onAnnotationsChange(() => scheduleRender());
 var settingsWrite = Promise.resolve();
 var settingsWriteFailed = false;
+var privacyRevision = 0;
+onStoreChanged(() => {
+  privacyRevision++;
+});
+async function freshPrivacy() {
+  for (; ; ) {
+    const revision = privacyRevision;
+    if (!await settingsSaved()) throw new Error("A setting could not be saved. Reload and check your privacy settings.");
+    const [settings, policy] = await Promise.all([loadSettings(), loadPolicyStrict()]);
+    if (revision === privacyRevision) return { settings, policy };
+  }
+}
 function persist(patch) {
+  privacyRevision++;
   const next = settingsWrite.then(async () => {
     state.settings = await saveSettings(patch);
     scheduleRender();
@@ -1258,7 +1347,7 @@ function persist(patch) {
     settingsWriteFailed = true;
     setStatus("A setting could not be saved. Reload the side panel and check the privacy settings before exporting.", "error");
   });
-  return next;
+  return settingsWrite;
 }
 async function settingsSaved() {
   let pending;
@@ -1272,23 +1361,39 @@ async function settingsSaved() {
 // src/sidepanel/ai.ts
 var aiTitle = el("strong", { text: "Ask AI" });
 var aiNotice = el("div", { class: "warn", hidden: true });
-function currentProject() {
+function currentProject(settings = state.settings) {
   const model = state.model;
   if (!model) return null;
   const id = transcriptId(model);
   const entry = state.libraryIndex.find((item) => item.id === id);
-  const projectId = entry ? entry.projectId : state.viewingSaved ? null : state.settings.activeProjectId;
+  const projectId = entry ? entry.projectId : state.viewingSaved ? null : settings.activeProjectId;
   return state.projects.find((project) => project.id === projectId) ?? null;
 }
-function askContext() {
-  const { model, settings, policy } = state;
-  if (!model || !state.aiReady) return null;
+function askContext({ settings, policy } = state) {
+  const { model } = state;
+  if (!model || !aiOn(settings, policy)) return null;
   const id = transcriptId(model);
   const prepared = prepare(model, settings, policy, NO_FILTER, annotationsReadyFor(id) ? currentAnnotations() : void 0);
+  const rules = redactionRules(settings, policy);
+  const { redact } = textRedactor(rules);
+  const project = currentProject(settings);
   return {
     id,
     transcript: prepared.transcript,
-    project: currentProject(),
+    project: project ? { ...project, name: redact(project.name), context: redact(project.context) } : null,
+    redact,
+    noticeAccepted: settings.aiNoticeAccepted,
+    // Used only locally, as a digest on stored turns. Legacy or differently
+    // scoped history remains visible but is not sent to another provider.
+    scope: JSON.stringify([
+      settings.aiProvider,
+      rules,
+      settings.anonymize,
+      Object.entries(settings.aliases).sort(),
+      policy.participantsDisabled,
+      policy.screenshotsDisabled,
+      project?.id
+    ]),
     provider: settings.aiProvider,
     model: aiModelOf(settings),
     effort: settings.aiEffort,
@@ -1298,10 +1403,21 @@ function askContext() {
 }
 var chat = new ChatView({
   context: () => askContext(),
+  freshContext: async () => askContext(await freshPrivacy()),
   questions: () => state.policy.aiDisabled ? [] : quickQuestions(state.policy.quickQuestions, state.settings.quickQuestions, currentProject()?.questions),
-  confirmSend: () => confirmAiNotice(),
+  confirmSend: (provider) => confirmAiNotice(provider),
   revealLine: (key) => void revealLine(key),
-  copy: (text) => copyText(text)
+  copy: async (text, scope) => {
+    try {
+      const snapshot = await freshPrivacy();
+      if (snapshot.policy.clipboardDisabled || snapshot.policy.exportDisabled) return false;
+      const current2 = askContext(snapshot);
+      if (!current2 || snapshot.settings.anonymize && (!scope || await scopeDigest(current2.scope) !== scope)) return false;
+      return copyText(current2.redact(text));
+    } catch {
+      return false;
+    }
+  }
 });
 var aiSection = el("details", { class: "ai", attrs: { open: "" } }, [el("summary", {}, [aiTitle]), aiNotice, chat.element]);
 var openOptions = { label: "Open Options", run: () => void chrome.runtime.openOptionsPage() };
@@ -1338,17 +1454,22 @@ async function refreshAi() {
   conversation.setAsk(aiOn(settings, policy), availability.ready ? "" : availability.message);
   emit("ai");
 }
-function confirmAiNotice() {
-  if (state.settings.aiNoticeAccepted) return Promise.resolve(true);
+async function confirmAiNotice(provider) {
+  const { settings } = await freshPrivacy();
+  if (settings.aiProvider !== provider) return false;
+  if (settings.aiNoticeAccepted) return true;
   aiSection.open = true;
   return new Promise((resolve) => {
     clear(aiNotice);
     const done = (accepted) => {
       aiNotice.hidden = true;
-      if (accepted) void saveSettings({ aiNoticeAccepted: true }).then((next) => state.settings = next);
-      resolve(accepted);
+      if (!accepted) {
+        resolve(false);
+        return;
+      }
+      void persist((current2) => current2.aiProvider === provider ? { aiNoticeAccepted: true } : {}).then(() => freshPrivacy()).then(({ settings: settings2 }) => resolve(settings2.aiProvider === provider && settings2.aiNoticeAccepted), () => resolve(false));
     };
-    const info = PROVIDERS[state.settings.aiProvider];
+    const info = PROVIDERS[provider];
     aiNotice.append(
       el("p", {
         text: `Ask ${info.name} sends the text of this meeting, your bookmarks and notes, and your question to the ${info.name} API of ${info.company}, with your API key. The privacy settings below apply first: hidden names and removed email addresses and phone numbers are not sent. Web searches for "research", "verify", and "cite" go through ${info.company}. Make sure that the people in the meeting and your organization permit this.`
@@ -1362,6 +1483,15 @@ function confirmAiNotice() {
     aiNotice.scrollIntoView({ block: "nearest" });
   });
 }
+function freshLine(line, transcript) {
+  const segment = transcript.segments.find((item) => segmentKey(item) === line.key);
+  if (!segment) return null;
+  return {
+    ...line,
+    speaker: speakerName(transcript, segment.speaker),
+    quote: segment.text.includes(line.quote) ? line.quote : segment.text
+  };
+}
 async function askAboutLine(action, line, question) {
   const short = line.quote.length > 80 ? `${line.quote.slice(0, 77)}...` : line.quote;
   const label = LINE_ACTIONS.find((item) => item.id === action)?.label ?? "Ask";
@@ -1369,16 +1499,35 @@ async function askAboutLine(action, line, question) {
   const shown3 = action === "ask" ? `${question ?? ""} (about ${line.time}: \u201C${short}\u201D)` : `${label} ${line.time}: \u201C${short}\u201D`;
   aiSection.open = true;
   aiSection.scrollIntoView({ block: "start" });
-  await chat.ask(prompt, shown3);
+  await chat.ask(prompt, shown3, (context) => {
+    const current2 = freshLine(line, context.transcript);
+    if (!current2) throw new Error("The selected line has changed. Select it again.");
+    return linePrompt(action, current2) + (action === "ask" ? question ?? "" : "");
+  });
 }
 async function quoteLine(line) {
   if (!state.model) return;
-  const ok = await copyText(formatQuote(line, state.model));
+  const original = transcriptId(state.model);
+  let ok = false;
+  try {
+    const { settings, policy } = await freshPrivacy();
+    if (state.model && original === transcriptId(state.model) && !policy.clipboardDisabled && !policy.exportDisabled) {
+      const { transcript } = prepare(state.model, settings, policy);
+      const current2 = freshLine(line, transcript);
+      if (current2) ok = await copyText(formatQuote(current2, transcript));
+    }
+  } catch {
+  }
   setStatus(ok ? "Copied the quote." : "The browser refused the copy.", ok ? "good" : "error");
 }
 lineActions.ask = (action, line, question) => void askAboutLine(action, line, question);
 lineActions.quote = (line) => void quoteLine(line);
-on("settings", () => void refreshAi());
+on("settings", () => {
+  const allowed = !state.policy.clipboardDisabled && !state.policy.exportDisabled;
+  conversation.setCopyAllowed(allowed);
+  chat.setCopyAllowed(allowed);
+  void refreshAi();
+});
 on("model", () => {
   void chat.setMeeting(state.model ? transcriptId(state.model) : null);
   void refreshAi();
@@ -1452,6 +1601,142 @@ function parseStreamJson(value) {
   return withTime >= rows.length / 2 ? rows : null;
 }
 
+// src/core/file-import.ts
+var IMPORT_BYTES = 2 * 1024 * 1024;
+var IMPORT_ROWS = 5e3;
+var ImportFieldLimit = class extends Error {
+};
+var LINE = MAX_FIELD;
+var LABEL = 512;
+var LIST = 500;
+function reject() {
+  throw new Error("The file has invalid fields or exceeds the transcript import limits.");
+}
+function object(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) reject();
+  return v;
+}
+function array(v, max) {
+  if (!Array.isArray(v) || v.length > max) reject();
+  return v;
+}
+function str(v, max) {
+  if (typeof v !== "string") reject();
+  if (v.length > max) throw new ImportFieldLimit(`A text field exceeds its ${max.toLocaleString("en-US")}-character limit. Shorten it and import the file again. Nothing was imported.`);
+  return v;
+}
+function strings(v, max, size) {
+  return array(v, max).map((item) => str(item, size));
+}
+function unsigned(v) {
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) reject();
+  return v;
+}
+var time = (v) => v === null ? null : unsigned(v);
+var localIdentity = () => "import-" + crypto.randomUUID();
+function native(value) {
+  if (value.schema !== SCHEMA_VERSION) reject();
+  const m = object(value.meeting), c = object(value.capture);
+  const inputSpeakers = array(value.speakers, MAX_PARTICIPANTS);
+  const ids = /* @__PURE__ */ new Map();
+  const speakers = inputSpeakers.map((item, n) => {
+    const s = object(item), id = str(s.id, LABEL);
+    if (!id || ids.has(id)) reject();
+    const localId = "s" + (n + 1);
+    ids.set(id, localId);
+    return { id: localId, name: str(s.name, LABEL) };
+  });
+  const segments = array(value.segments, IMPORT_ROWS).map((item, i) => {
+    const s = object(item);
+    unsigned(s.i);
+    const speaker = ids.get(str(s.speaker, LABEL));
+    if (!speaker) reject();
+    return {
+      i,
+      key: "i" + i,
+      speaker,
+      text: str(s.text, LINE),
+      startMs: time(s.startMs),
+      endMs: time(s.endMs),
+      ...s.endEstimated === true ? { endEstimated: true } : {}
+    };
+  });
+  const people = array(value.participants ?? [], MAX_PARTICIPANTS);
+  for (const person of people) {
+    const p = object(person);
+    str(p.name, LABEL);
+    for (const key of ["email", "role", "firstJoin", "lastLeave", "duration"]) if (p[key] !== void 0) str(p[key], LABEL);
+    if (p.details !== void 0) strings(p.details, 16, LABEL);
+  }
+  array(value.screenshots ?? [], MAX_SCREENSHOTS);
+  if (typeof c.complete !== "boolean") reject();
+  return {
+    schema: SCHEMA_VERSION,
+    meeting: {
+      title: str(m.title, LABEL),
+      start: m.start === null ? null : str(m.start, 128),
+      durationSec: time(m.durationSec),
+      host: "file"
+    },
+    capture: {
+      method: "import",
+      adapter: "recap-json-file",
+      recordingId: localIdentity(),
+      capturedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      complete: c.complete,
+      warnings: strings(c.warnings, LIST, LINE)
+    },
+    segments,
+    speakers,
+    notes: strings(value.notes, LIST, LINE),
+    tasks: strings(value.tasks, LIST, LINE),
+    ...people.length ? { participants: sanitizeParticipants(people) } : {},
+    ...value.meetingNotes !== void 0 ? { meetingNotes: str(value.meetingNotes, LINE) } : {}
+  };
+}
+function fromRows(rows, name, adapter) {
+  if (!rows?.length) return null;
+  array(rows, IMPORT_ROWS);
+  const names = /* @__PURE__ */ new Set();
+  for (const [i, r] of rows.entries()) {
+    str(r.text, LINE);
+    if (r.speaker !== null) names.add(str(r.speaker, LABEL));
+    if (names.size > MAX_PARTICIPANTS) reject();
+    time(r.startMs ?? null);
+    time(r.endMs ?? null);
+    r.key = "i" + i;
+  }
+  return buildTranscript(rows, { meeting: { title: str(name, LABEL), host: "file" }, method: "import", adapter, recordingId: localIdentity() });
+}
+function parseFile(text, name) {
+  if (text.length > IMPORT_BYTES || new TextEncoder().encode(text).length > IMPORT_BYTES) reject();
+  if (/^\uFEFF?WEBVTT/.test(text)) {
+    const blocks = text.replace(/\r\n?/g, "\n").split(/\n{2,}/, IMPORT_ROWS + 4);
+    if (blocks.length > IMPORT_ROWS + 2 || blocks.some((block) => block.length > LINE + 1024)) reject();
+    return fromRows(parseVtt(text), name, "vtt-file");
+  }
+  const src = object(JSON.parse(text));
+  if ("schema" in src) return native(src);
+  if ("entries" in src) {
+    for (const entry of array(src.entries, IMPORT_ROWS)) {
+      const e = object(entry);
+      str(e.text, LINE);
+      if (e.speakerDisplayName != null) str(e.speakerDisplayName, LABEL);
+      for (const v of [e.startOffset, e.endOffset]) if (typeof v === "string") str(v, 128);
+    }
+  }
+  return fromRows(parseStreamJson(src), name, "json-file");
+}
+function parseTranscriptFile(text, name) {
+  const model = parseFile(text, name);
+  if (model && recordBytes(model) === null) reject();
+  return model;
+}
+async function readTranscriptFile(file) {
+  if (file.size > IMPORT_BYTES) reject();
+  return parseTranscriptFile(await file.text(), file.name.replace(/\.[^.]+$/, ""));
+}
+
 // src/sidepanel/screenshots.ts
 var ScreenshotsView = class {
   constructor(deps) {
@@ -1501,22 +1786,23 @@ var ScreenshotsView = class {
   /** Shows the screenshots of a transcript. Only the ones with an image (not deleted). */
   async update(model) {
     const shots = model?.screenshots ?? [];
-    const key = shots.map((shot) => `${shot.id}:${shot.offsetMs ?? ""}:${shot.sharer ?? ""}`).join("|");
+    const key = JSON.stringify([model?.capture.method, model?.capture.recordingId, model && transcriptId(model), shots.map((shot) => [shot.id, shot.receipt, shot.offsetMs, shot.sharer])]);
     if (key === this.shown) return;
     this.shown = key;
     const token = ++this.load;
-    const stored = shots.length > 0 ? await chrome.storage.local.get(shots.map((shot) => shotKey(shot.id))) : {};
-    if (token !== this.load) return;
     clear(this.grid);
-    let count = 0;
-    for (const shot of shots) {
-      const image = stored[shotKey(shot.id)];
-      if (typeof image !== "string" || !image.startsWith("data:image/")) continue;
-      count += 1;
-      this.grid.append(this.card(shot, image, count, model));
-    }
-    this.title.textContent = count > 0 ? `Screenshots (${count})` : "Screenshots";
-    this.empty.hidden = count > 0;
+    if (this.dialog.open) this.dialog.close();
+    this.large.removeAttribute("src");
+    this.large.alt = "";
+    this.largeCaption.textContent = "";
+    this.title.textContent = "Screenshots";
+    this.empty.hidden = true;
+    const verified = model && shots.length ? (await withShotImages(model)).screenshots ?? [] : [];
+    if (token !== this.load) return;
+    for (const [i, shot] of verified.entries()) this.grid.append(this.card(shot, shot.data, i + 1, model));
+    if (verified.length) this.title.textContent = `Screenshots (${verified.length})`;
+    this.empty.textContent = verified.length < shots.length ? SHOT_NOTICE : "No screenshots yet. When someone shares, select Screenshot (Alt+Shift+S), or turn on automatic screenshots.";
+    this.empty.hidden = verified.length > 0 && verified.length === shots.length;
   }
   card(shot, image, n, model) {
     const caption = shotCaption(shot, formatShort);
@@ -1552,7 +1838,9 @@ var ScreenshotsView = class {
         return;
       }
       this.shown = "";
-      void this.deps.remove(shot.id).then(() => this.update(model));
+      void this.deps.remove(shot.id, shot.receipt, transcriptId(model)).then(() => {
+        if (this.shown === "") void this.update(model);
+      });
     });
     actions.push(remove);
     return el("div", { class: "shot", attrs: { role: "listitem" } }, [
@@ -1578,9 +1866,10 @@ var gallery = new ScreenshotsView({
     const segment = model?.segments.find((item) => item.startMs !== null && item.startMs >= offsetMs2) ?? model?.segments.at(-1);
     if (segment) revealLine(segmentKey(segment));
   },
-  remove: async (id) => {
-    await send({ type: "screenshot-delete", ids: [id] });
-    setStatus("The screenshot is deleted.", "good");
+  remove: async (id, receipt, meeting) => {
+    const result = await send({ type: "screenshot-delete", id, receipt, meeting });
+    if (result?.ok) setStatus("The screenshot is deleted.", "good");
+    else setStatus("The screenshot was not deleted. Another meeting may still reference it.", "error");
   },
   setAuto: (auto) => {
     void persist({ autoScreenshots: auto });
@@ -1796,26 +2085,16 @@ async function takeScreenshot() {
     setStatus(response?.error ?? "No shared content is on the screen of this tab. When someone shares, select Screenshot again.", "error");
   }
 }
-function parseTranscriptFile(text, name) {
-  if (/^\uFEFF?WEBVTT/.test(text)) {
-    const rows2 = parseVtt(text);
-    return rows2.length > 0 ? buildTranscript(rows2, { meeting: { title: name, host: "file" }, method: "import", adapter: "vtt-file" }) : null;
-  }
-  const parsed = JSON.parse(text);
-  if (isTranscript(parsed)) return parsed;
-  const rows = parseStreamJson(parsed);
-  return rows ? buildTranscript(rows, { meeting: { title: name, host: "file" }, method: "import", adapter: "json-file" }) : null;
-}
 async function importFile(file) {
   try {
-    const next = parseTranscriptFile(await file.text(), file.name.replace(/\.[^.]+$/, ""));
+    const next = await readTranscriptFile(file);
     if (!next) throw new Error("not a transcript");
     state.viewingSaved = null;
     setModel(next);
     if (state.tabId !== null) void send({ type: "set-model", tabId: state.tabId, model: next });
     setStatus(`Imported ${next.segments.length} lines from ${file.name}.`, "good");
-  } catch {
-    setStatus("The file is not a WebVTT transcript or a transcript JSON file.", "error");
+  } catch (error) {
+    setStatus(error instanceof ImportFieldLimit ? error.message : "Cannot import this transcript. Use a valid WebVTT or transcript JSON file (up to 2 MiB and 5,000 lines).", "error");
   }
 }
 captureButton.addEventListener("click", () => void runCapture(false));
@@ -1836,12 +2115,13 @@ onRender(({ view }) => renderWarnings(view?.invalidPatterns ?? []));
 
 // src/sidepanel/diagnostics.ts
 var report = el("pre", { class: "preview" });
+var copyButton = el("button", { text: "Copy diagnostics", on: { click: () => void reportCopy(copyText(report.textContent ?? ""), "the diagnostics") } });
 var diagnosticsSection = el("details", {}, [
   el("summary", { text: "Diagnostics" }),
   el("p", { class: "quiet small", text: "This report has no transcript text and no names. Send it when you report a problem." }),
   report,
   el("div", { class: "row" }, [
-    el("button", { text: "Copy diagnostics", on: { click: () => void reportCopy(copyText(report.textContent ?? ""), "the diagnostics") } }),
+    copyButton,
     el("button", { text: "Options", on: { click: () => void chrome.runtime.openOptionsPage() } })
   ])
 ]);
@@ -1850,6 +2130,7 @@ function startupMs() {
   return mark ? Math.round(mark.startTime) : null;
 }
 function render2() {
+  copyButton.disabled = state.policy.clipboardDisabled || state.policy.exportDisabled;
   if (!diagnosticsSection.open) return;
   const { model, settings, policy } = state;
   const data = {
@@ -1899,10 +2180,10 @@ var toInput = el("input", { type: "text", placeholder: "To 1:00:00", attrs: { "a
 var searchInput = el("input", { type: "text", placeholder: "Show only lines that contain\u2026", attrs: { "aria-label": "Search" } });
 var preview = el("pre", { class: "preview", attrs: { tabindex: "0", "aria-label": "Preview" } });
 var counts = el("p", { class: "quiet small" });
-var copyButton = el("button", { text: "Copy" });
+var copyButton2 = el("button", { text: "Copy" });
 var downloadButton = el("button", { class: "primary", text: "Download" });
 var notice = el("div", { class: "warn", hidden: true });
-var exportActions = el("div", { class: "row" }, [copyButton, downloadButton]);
+var exportActions = el("div", { class: "row" }, [copyButton2, downloadButton]);
 var exportParts = [
   el("h2", { text: "Format" }),
   el("div", { class: "stack" }, [
@@ -1955,8 +2236,8 @@ function renderControls() {
   emailCheck.disabled = policy.forceRedaction;
   phoneCheck.disabled = policy.forceRedaction;
   anonymizeCheck.checked = settings.anonymize;
-  copyButton.hidden = policy.clipboardDisabled;
-  for (const button of [copyButton, downloadButton]) button.disabled = policy.exportDisabled;
+  copyButton2.hidden = policy.clipboardDisabled;
+  for (const button of [copyButton2, downloadButton]) button.disabled = policy.exportDisabled;
 }
 var speakersShown = "";
 function renderSpeakers() {
@@ -1983,14 +2264,14 @@ function renderSpeakers() {
     });
     const alias = el("input", {
       type: "text",
-      value: state.settings.aliases[entry.name] ?? "",
+      value: ownAlias(state.settings.aliases, entry.name) ?? "",
       placeholder: "Rename",
       attrs: { "aria-label": `New name for ${entry.name}` },
       on: {
         change: () => {
           const value = alias.value.trim();
           void persist((settings) => {
-            const aliases = { ...settings.aliases };
+            const aliases = Object.assign(/* @__PURE__ */ Object.create(null), settings.aliases);
             if (value) aliases[entry.name] = value;
             else delete aliases[entry.name];
             return { aliases };
@@ -2041,7 +2322,7 @@ function renderPreview() {
   if (now.prepared.redactions > 0) parts.push(`${now.prepared.redactions} redactions`);
   if (exporter.binary) parts.push("the preview shows plain text");
   counts.textContent = parts.join(" \xB7 ");
-  copyButton.disabled = exporter.binary || state.policy.exportDisabled;
+  copyButton2.disabled = exporter.binary || state.policy.exportDisabled || state.policy.clipboardDisabled;
 }
 onRender(({ liveOnly }) => {
   current = null;
@@ -2111,7 +2392,7 @@ async function runExport(action) {
     return;
   }
   try {
-    [state.settings, state.policy] = await Promise.all([loadSettings(), loadPolicy()]);
+    ({ settings: state.settings, policy: state.policy } = await freshPrivacy());
   } catch {
     setStatus("Could not read the settings. Check the privacy settings and try again.", "error");
     return;
@@ -2126,9 +2407,11 @@ async function runExport(action) {
     return;
   }
   if (action === "download") {
-    const file = imageFormat(rendered.format) && prepared.transcript.screenshots?.length ? renderExport(await withShotImages(prepared.transcript), rendered.format, state.settings) : rendered;
+    const images = state.settings.screenshots && imageFormat(rendered.format) && prepared.transcript.screenshots?.length ? await withShotImages(prepared.transcript) : null;
+    const file = images ? renderExport(images, rendered.format, state.settings) : rendered;
+    const omitted = images && (images.screenshots?.length ?? 0) < (prepared.transcript.screenshots?.length ?? 0);
     downloadRendered(file);
-    setStatus(`Saved ${file.filename}.`, "good");
+    setStatus(`Saved ${file.filename}.${omitted ? " " + SHOT_NOTICE : ""}`, "good");
     return;
   }
   if (state.policy.clipboardDisabled || rendered.binary) return;
@@ -2165,7 +2448,7 @@ for (const input of [fromInput, toInput, searchInput]) {
     scheduleRender();
   });
 }
-copyButton.addEventListener("click", () => void runExport("copy"));
+copyButton2.addEventListener("click", () => void runExport("copy"));
 downloadButton.addEventListener("click", () => void runExport("download"));
 on("settings", renderControls);
 on("model", resetFilter);
@@ -2180,7 +2463,7 @@ var body = el("div", { class: "meeting-notes" });
 var templateSelect = el("select", { attrs: { "aria-label": "Template of the meeting notes" } });
 for (const template of NOTES_TEMPLATES) templateSelect.append(el("option", { value: template.id, text: template.label }));
 var writeButton = el("button", { class: "primary", text: "Write notes" });
-var copyButton2 = el("button", { text: "Copy" });
+var copyButton3 = el("button", { text: "Copy" });
 var editButton = el("button", { text: "Edit" });
 var editor = el("textarea", { hidden: true, attrs: { "aria-label": "Meeting notes", rows: "14", maxlength: String(MAX_MEETING_NOTES) } });
 var saveButton = el("button", { class: "primary", text: "Save", hidden: true });
@@ -2191,7 +2474,7 @@ var notesSection = el("details", { class: "notes-section", hidden: true }, [
   hint,
   body,
   editor,
-  el("div", { class: "row" }, [templateSelect, writeButton, copyButton2, editButton, saveButton, cancelButton, deleteButton])
+  el("div", { class: "row" }, [templateSelect, writeButton, copyButton3, editButton, saveButton, cancelButton, deleteButton])
 ]);
 function showNotes() {
   notesSection.open = true;
@@ -2207,7 +2490,8 @@ function render3() {
   const { policy } = state;
   notesSection.hidden = !state.model || policy.aiDisabled && !notes;
   summary.textContent = notes ? `Meeting notes (${notesTemplate(notes.template).label})` : "Meeting notes";
-  for (const button of [copyButton2, editButton, deleteButton]) button.hidden = !notes || !editor.hidden;
+  for (const button of [copyButton3, editButton, deleteButton]) button.hidden = !notes || !editor.hidden;
+  copyButton3.disabled = policy.clipboardDisabled || policy.exportDisabled || state.settings.anonymize;
   writeButton.textContent = notes ? "Write again" : "Write notes";
   writeButton.disabled = !state.aiReady || policy.aiDisabled;
   templateSelect.disabled = writeButton.disabled;
@@ -2267,9 +2551,13 @@ function edit(editing) {
   render3();
 }
 writeButton.addEventListener("click", () => void writeNotes());
-copyButton2.addEventListener("click", () => {
-  const text = currentAnnotations().summary?.text;
-  if (text) void reportCopy(copyText(notesPlainText(text).join("\n")), "the meeting notes");
+copyButton3.addEventListener("click", () => {
+  const id = state.model && transcriptId(state.model);
+  void reportCopy(freshPrivacy().then(({ settings, policy }) => {
+    const text = currentSummary()?.text;
+    if (!id || !state.model || id !== transcriptId(state.model) || !text || settings.anonymize || policy.clipboardDisabled || policy.exportDisabled) return false;
+    return copyText(notesPlainText(textRedactor(redactionRules(settings, policy)).redact(text)).join("\n"));
+  }).catch(() => false), "the meeting notes");
 });
 editButton.addEventListener("click", () => edit(true));
 cancelButton.addEventListener("click", () => edit(false));
@@ -2544,7 +2832,7 @@ async function runSearch() {
   for (const result of found) {
     const hits = result.hits.map((hit) => {
       const where = hit.kind === "meeting-notes" ? "Meeting notes" : hit.kind === "note" ? "Your note" : hit.speaker ?? "";
-      const time = hit.startMs === null ? "" : `${formatShort(hit.startMs)} `;
+      const time2 = hit.startMs === null ? "" : `${formatShort(hit.startMs)} `;
       const text = el(
         "span",
         {},
@@ -2553,7 +2841,7 @@ async function runSearch() {
       return el(
         "button",
         { class: "hit", title: "Open the meeting at this place", on: { click: () => void openHit(result.entry, hit) } },
-        [el("span", { class: "quiet small", text: `${time}${where}` }), text]
+        [el("span", { class: "quiet small", text: `${time2}${where}` }), text]
       );
     });
     const more = result.total > result.hits.length ? [el("p", { class: "quiet small", text: `${result.total - result.hits.length} more in this meeting.` })] : [];

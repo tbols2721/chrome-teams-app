@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Recap Export",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Export Microsoft Teams meeting transcripts to text, Markdown, WebVTT, SRT, JSON, CSV, and Word. All processing is local.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -28,9 +28,19 @@
     "page": "options/index.html",
     "open_in_tab": true
   },
-  "permissions": ["storage", "unlimitedStorage", "sidePanel", "scripting"],
-  "optional_permissions": ["notifications"],
-  "host_permissions": ["https://teams.microsoft.com/*", "https://teams.cloud.microsoft/*"],
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "sidePanel",
+    "scripting"
+  ],
+  "optional_permissions": [
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://teams.microsoft.com/*",
+    "https://teams.cloud.microsoft/*"
+  ],
   "optional_host_permissions": [
     "https://gov.teams.microsoft.us/*",
     "https://dod.teams.microsoft.us/*",
@@ -42,8 +52,13 @@
   ],
   "content_scripts": [
     {
-      "matches": ["https://teams.microsoft.com/*", "https://teams.cloud.microsoft/*"],
-      "js": ["content/main.js"],
+      "matches": [
+        "https://teams.microsoft.com/*",
+        "https://teams.cloud.microsoft/*"
+      ],
+      "js": [
+        "content/main.js"
+      ],
       "all_frames": true,
       "run_at": "document_idle"
     }
@@ -56,15 +71,21 @@
   },
   "commands": {
     "copy-transcript": {
-      "suggested_key": { "default": "Alt+Shift+Y" },
+      "suggested_key": {
+        "default": "Alt+Shift+Y"
+      },
       "description": "Copy the transcript in the default format"
     },
     "download-transcript": {
-      "suggested_key": { "default": "Alt+Shift+D" },
+      "suggested_key": {
+        "default": "Alt+Shift+D"
+      },
       "description": "Download the transcript in the default format"
     },
     "take-screenshot": {
-      "suggested_key": { "default": "Alt+Shift+S" },
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
       "description": "Take a screenshot of the shared content"
     }
   }

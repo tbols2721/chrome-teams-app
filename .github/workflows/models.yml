@@ -14,26 +14,35 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 concurrency:
   group: update-models
 
 jobs:
   update:
-    name: Update the model list
+    name: Generate and test model update
+    if: github.repository == 'tbols2721/chrome-teams-app' && github.ref == 'refs/heads/main'
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
 
-      - run: npm ci --no-audit --no-fund
+      - name: Verify current main before accessing provider keys
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - run: npm audit --audit-level=high --registry=https://registry.npmjs.org
+      - run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Read the models endpoints
         env:
@@ -48,7 +57,6 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            git diff -- src/core/models.json
           fi
 
       - name: Install the browser for the end-to-end test
@@ -68,18 +76,55 @@ jobs:
         if: steps.diff.outputs.changed == 'true'
         run: xvfb-run -a scripts/release.sh --e2e
 
-      - name: Commit the new list
+      - name: Prepare tested changes (no write permission)
         if: steps.diff.outputs.changed == 'true'
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add src/core/models.json src/manifest.json package.json package-lock.json README.md dist/ manifest.json
-          git commit -m 'Update the built-in model list' -m 'From the models endpoints of Anthropic and OpenAI (scheduled workflow).'
-          git push origin HEAD:main
+          git add -- src/core/models.json src/manifest.json package.json package-lock.json README.md dist/ manifest.json
+          mkdir -p "$RUNNER_TEMP/catalog-update"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/catalog-update/base.sha"
+          git diff --cached --binary --full-index --no-renames > "$RUNNER_TEMP/catalog-update/models.patch"
 
-      # A push using GITHUB_TOKEN does not trigger another push workflow.
-      - name: Run the release pipeline
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: steps.diff.outputs.changed == 'true'
+        with:
+          name: catalog-update-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/catalog-update/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish tested catalog update
+    needs: update
+    if: github.repository == 'tbols2721/chrome-teams-app' && github.ref == 'refs/heads/main' && needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: catalog-update-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/catalog-update
+      - name: Validate patch against trusted base and create commit from validated index
+        run: |
+          python3 -I .github/ci/security-gates.py patch "$RUNNER_TEMP/catalog-update" "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Update the built-in model list'
+      - name: Fast-forward main and trigger one gated release workflow
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run build.yml --ref main
+        run: |
+          set -euo pipefail
+          current_main() { gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha; }
+          test "$(current_main)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
+          test "$(current_main)" = "$(git rev-parse HEAD)"
+          # A push with GITHUB_TOKEN does not itself trigger Build.
+          gh workflow run build.yml --ref main

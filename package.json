@@ -1,6 +1,6 @@
 {
   "name": "recap-export",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Chrome extension that exports Microsoft Teams meeting transcripts. All processing is local.",
   "private": true,
   "license": "MIT",

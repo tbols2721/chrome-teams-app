@@ -10,10 +10,10 @@ import {
   requestApiAccess,
   saveKey,
   testProviderKey
-} from "../chunks/chunk-GGZ3TD3F.js";
+} from "../chunks/chunk-LVFZBK2G.js";
 import {
   loadProjects
-} from "../chunks/chunk-ST4U4OOO.js";
+} from "../chunks/chunk-5LGDL4BO.js";
 import {
   clear,
   el
@@ -28,12 +28,12 @@ import {
   providerAllowed,
   saveSettings,
   send
-} from "../chunks/chunk-HIJ6B2WB.js";
-import "../chunks/chunk-5TQ56PSW.js";
+} from "../chunks/chunk-ZGT3CCAX.js";
+import "../chunks/chunk-R4M45X7O.js";
 import {
   MAX_PROJECT_CONTEXT,
   PROJECTS_KEY
-} from "../chunks/chunk-IZ4A43WR.js";
+} from "../chunks/chunk-HICVFTOT.js";
 import {
   AI_PROVIDERS,
   CATALOG_UPDATED,
@@ -46,7 +46,7 @@ import {
   moveQuestion,
   newQuestionId,
   refreshedModelsKey
-} from "../chunks/chunk-QDUBCDHK.js";
+} from "../chunks/chunk-ZTCAO2RM.js";
 import "../chunks/chunk-TRK4YWUA.js";
 import "../chunks/chunk-NZLE2WMY.js";
 

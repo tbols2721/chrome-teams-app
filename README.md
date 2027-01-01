@@ -50,7 +50,7 @@ own key.
 
 ## Status
 
-Version 0.7.2. Early software: read this before you rely on it.
+Version 0.7.3. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |
