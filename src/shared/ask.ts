@@ -38,15 +38,20 @@ export function preloadProvider(provider: AiProvider): void {
 
 export class MissingKeyError extends Error {}
 
-export async function askProvider(provider: AiProvider, input: AskInput, handlers: StreamHandlers, signal: AbortSignal): Promise<Answer> {
+export async function askProvider(provider: AiProvider, authorize: () => Promise<AskInput>, handlers: StreamHandlers, signal: AbortSignal): Promise<Answer> {
   const key = await loadKey(provider);
   if (!key) throw new MissingKeyError('Add your API key in Options > Ask AI.');
-  const document = transcriptDocument(input.transcript);
   if (provider === 'openai') {
-    const response = await (await openaiClient()).streamAnswer(key, buildOpenAIRequest(input), handlers, signal);
+    const client = await openaiClient();
+    const input = await authorize();
+    const document = transcriptDocument(input.transcript);
+    const response = await client.streamAnswer(key, buildOpenAIRequest(input), handlers, signal);
     return readOpenAIAnswer(response, document, input.transcript);
   }
-  const message = await (await claudeClient()).streamAnswer(key, buildRequest(input), handlers, signal);
+  const client = await claudeClient();
+  const input = await authorize();
+  const document = transcriptDocument(input.transcript);
+  const message = await client.streamAnswer(key, buildRequest(input), handlers, signal);
   return readAnswer(message, document, input.model, input.transcript);
 }
 

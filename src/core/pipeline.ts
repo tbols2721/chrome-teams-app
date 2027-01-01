@@ -13,6 +13,14 @@ export interface Prepared {
   invalidPatterns: string[];
 }
 
+export function redactionRules(settings: Settings, policy: Policy) {
+  return {
+    email: settings.redactEmail || policy.forceRedaction,
+    phone: settings.redactPhone || policy.forceRedaction,
+    custom: [...policy.redactionPatterns, ...settings.redactCustom],
+  };
+}
+
 /** Applies the filter, the speaker aliases, and the redaction rules. */
 export function prepare(
   model: Transcript,
@@ -27,11 +35,7 @@ export function prepare(
   if (annotations) transcript = withAnnotations(transcript, annotations, filter);
   // The meeting notes are free text that names people: Hide speaker names cannot rename them all, so they stay out.
   if (settings.anonymize) delete transcript.meetingNotes;
-  const result = applyRedaction(transcript, {
-    email: settings.redactEmail || policy.forceRedaction,
-    phone: settings.redactPhone || policy.forceRedaction,
-    custom: [...policy.redactionPatterns, ...settings.redactCustom],
-  });
+  const result = applyRedaction(transcript, redactionRules(settings, policy));
   if (policy.participantsDisabled) delete result.transcript.participants;
   if (policy.screenshotsDisabled) delete result.transcript.screenshots;
   return { transcript: result.transcript, redactions: result.count, invalidPatterns: result.invalid };

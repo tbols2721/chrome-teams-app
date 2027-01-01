@@ -2,6 +2,7 @@
 // mock Teams page. Usage: npm run build && npm run e2e
 // Set CHROME to the path of Chrome for Testing or Chromium.
 import assert from 'node:assert/strict';
+import { checkRequestPrivacy } from './request-privacy.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -224,6 +225,11 @@ const capture = (tabId, force = false) =>
   worker.evaluate(({ id, force }) => chrome.tabs.sendMessage(id, { type: 'rx-capture', force }).catch(() => undefined), { id: tabId, force });
 
 try {
+  if (process.env.RECAP_PRIVACY_ONLY === '1') {
+    await checkRequestPrivacy({ context, worker, extensionId, panelPage, claudeRequests, openaiRequests });
+    await context.close();
+    process.exit(0);
+  }
   // 1. Stream layout, 600 rows, rows arrive 20 ms after each scroll.
   const page = await context.newPage();
   watch(page);
@@ -461,6 +467,23 @@ try {
   await poll(() => local('settings'), (value) => value?.defaultFormat === 'docx', 'the original export format is restored');
   step('WebVTT downloads and reimports the exact escaped speaker alias and millisecond times, with redaction and no AI calls');
 
+  // A portable JSON file has its own local identity on each import.
+  // Exercise the actual picker and Save button against this test profile only.
+  const portable = {
+    schema: 1, meeting: { title:'Portable fixture', start:null, durationSec:1, host:'file' },
+    speakers:[{id:'s1',name:'Reader'}], segments:[{i:0,speaker:'s1',text:'Offline note.',startMs:0,endMs:1000}],
+    notes:[], tasks:[], capture:{method:'import',adapter:'fixture',capturedAt:'2026-01-01T00:00:00Z',complete:true,warnings:[]},
+  };
+  for (let n = 1; n <= 2; n++) {
+    await panel.locator('input[type=file]').setInputFiles({name:'portable.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(portable))});
+    await panel.getByText('Imported 1 lines from portable.json.', {exact:true}).waitFor();
+    await panel.getByRole('button', {name:'Save to library'}).click();
+    await poll(() => local('library:index'), items => items?.filter(x => x.title === 'Portable fixture').length === n, 'each import saves a separate meeting');
+  }
+  const portableEntries = (await local('library:index')).filter(x => x.title === 'Portable fixture');
+  assert.notEqual(portableEntries[0].id, portableEntries[1].id);
+  step('two imports of one JSON file create separate saved meetings');
+
   // The recap captures above are in Saved meetings. The meeting steps count from an empty library.
   await worker.evaluate(async () => {
     const keys = Object.keys(await chrome.storage.local.get(null)).filter((key) => key.startsWith('library:'));
@@ -537,7 +560,7 @@ try {
   let savedCaptions;
   for (let attempt = 0; attempt < 50 && savedCaptions?.lines.length !== 30; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    savedCaptions = await worker.evaluate(async (id) => (await chrome.storage.session.get(`captions:${id}:0`))[`captions:${id}:0`], meetingTab);
+    savedCaptions = await worker.evaluate(async (id) => (await chrome.storage.session.get(`captions:${id}:0`))[`captions:${id}:0`]?.snapshot, meetingTab);
   }
   assert.equal(savedCaptions?.lines.length, 30);
   step('live captions: 30 of 30 lines with speakers, no copies after the container is replaced, and a saved copy');
@@ -560,6 +583,16 @@ try {
   const stored = await local(`library:t:${index[0].id}`);
   assert.equal(stored.segments.length, 30);
   step('the meeting end saves the 30 lines to the library, and the page control says so');
+  // A new document in the same tab does not inherit the closed meeting's tab copy.
+  await meeting.goto('https://teams.microsoft.com/chat/new-document');
+  const fresh = await worker.evaluate(async tabId => {
+    const [read] = await chrome.scripting.executeScript({target: {tabId},
+      func: () => chrome.runtime.sendMessage({type: 'captions-load'})});
+    return read.result;
+  }, meetingTab);
+  assert.deepEqual(fresh, {current: null, previous: null});
+  assert.equal((await local('library:index'))[0].lines, 30);
+  step('a new document starts empty; the saved meeting stays in the extension library');
   await meeting.close();
 
   // The library in a new side panel: open the saved meeting with its bookmarks.
@@ -704,7 +737,7 @@ try {
 
   // A quick question sends the chat so far; the chat stays with the meeting.
   await aiPanel.getByRole('button', { name: 'Summarize' }).click();
-  await poll(() => aiPanel.locator('.chat .answer').count(), (count) => count === 2, 'the second answer shows');
+  await poll(() => aiPanel.locator('.chat .answer:not(.streaming)').count(), (count) => count === 2, 'the second answer shows');
   assert.deepEqual(claudeRequests[1].body.messages.map((message) => message.role), ['user', 'assistant', 'user']);
   const storedChat = await poll(() => local(`chat:${askedId}`), (value) => value?.turns?.length === 4, 'the chat is saved');
   assert.equal(storedChat.turns[1].answer.citedKeys.length, 1);
@@ -947,6 +980,7 @@ try {
 
   assert.deepEqual(problems, [], 'console errors or page errors');
   step('no console errors and no content security policy violations');
+  await checkRequestPrivacy({ context, worker, extensionId, panelPage, claudeRequests, openaiRequests });
   console.log(`\nAll end-to-end checks passed. Screenshots: ${shots}`);
 } catch (error) {
   console.error('\nFAILED:', error);

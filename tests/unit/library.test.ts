@@ -84,7 +84,7 @@ describe('bookmarks and notes', () => {
     const transcript = withAnnotations(meeting(), annotations);
     const markdown = renderMarkdown(transcript, OPTIONS);
     expect(markdown).toContain('## Notes and bookmarks');
-    expect(markdown).toContain('## Action items\n\n- [2:05] Ana Ruiz: Sam will send the budget.');
+    expect(markdown).toContain('## Action items\n\n- \\[2:05\\] Ana Ruiz: Sam will send the budget.');
     expect(markdown.indexOf('## Action items')).toBeLessThan(markdown.indexOf('## Transcript'));
     const text = renderText(transcript, OPTIONS);
     expect(text).toContain('Action items\n- [2:05] Ana Ruiz: Sam will send the budget.');

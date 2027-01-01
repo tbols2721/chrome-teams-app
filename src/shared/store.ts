@@ -22,10 +22,16 @@ export async function saveSettings(patch: Partial<Settings> | ((current: Setting
   return next;
 }
 
+// Use a strict read before sending or copying data. An empty policy is valid;
+// a failed policy read must not be treated as administrator permission.
+export async function loadPolicyStrict(): Promise<Policy> {
+  return sanitizePolicy(await chrome.storage.managed.get(null));
+}
+
 /** The policy that a tenant admin sets for managed browsers. */
 export async function loadPolicy(): Promise<Policy> {
   try {
-    return sanitizePolicy(await chrome.storage.managed.get(null));
+    return await loadPolicyStrict();
   } catch {
     return DEFAULT_POLICY;
   }

@@ -10,7 +10,7 @@ import type { LineAction, LineRef } from '../core/ai';
 import type { Settings } from '../core/settings';
 import { prepare, type Prepared } from '../core/pipeline';
 import { el } from '../shared/dom';
-import { saveSettings } from '../shared/store';
+import { loadSettings, loadPolicyStrict, onStoreChanged, saveSettings } from '../shared/store';
 import { addNote, currentAnnotations, deleteNote, noteTime, onAnnotationsChange, setMark } from './annotations';
 import { ConversationView } from './conversation';
 import { state } from './state';
@@ -109,9 +109,23 @@ onAnnotationsChange(() => scheduleRender());
 // race the read-modify-write in saveSettings, especially privacy controls.
 let settingsWrite: Promise<void> = Promise.resolve();
 let settingsWriteFailed = false;
+let privacyRevision = 0;
+onStoreChanged(() => { privacyRevision++; });
+
+/** Read an authoritative pair after queued changes, repeating if another edit
+ * or cross-window policy notification arrived during the read. */
+export async function freshPrivacy() {
+  for (;;) {
+    const revision = privacyRevision;
+    if (!(await settingsSaved())) throw new Error('A setting could not be saved. Reload and check your privacy settings.');
+    const [settings, policy] = await Promise.all([loadSettings(), loadPolicyStrict()]);
+    if (revision === privacyRevision) return { settings, policy };
+  }
+}
 
 /** Saves a change of the settings, and draws the view with it. */
 export function persist(patch: Partial<Settings> | ((current: Settings) => Partial<Settings>)): Promise<void> {
+  privacyRevision++;
   const next = settingsWrite.then(async () => {
     state.settings = await saveSettings(patch);
     scheduleRender();
@@ -120,7 +134,9 @@ export function persist(patch: Partial<Settings> | ((current: Settings) => Parti
     settingsWriteFailed = true;
     setStatus('A setting could not be saved. Reload the side panel and check the privacy settings before exporting.', 'error');
   });
-  return next;
+  // The panel already reports the failure and settingsSaved() remains false.
+  // Callers that only schedule a change must not create an unhandled rejection.
+  return settingsWrite;
 }
 
 /** Wait for edits already made in this panel, including another queued edit. */

@@ -28,6 +28,11 @@ export interface RedactionResult {
 // this is safe, and a live recording of thousands of lines is not copied
 // several times a second (tests/unit/transforms.test.ts checks both).
 
+export function ownAlias(aliases: Record<string, string>, name: string): string | undefined {
+  const value = Object.hasOwn(aliases, name) ? aliases[name] : undefined;
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
 /** Renames speakers. With anonymize, each speaker becomes "Speaker N". */
 export function applyAliases(
   transcript: Transcript,
@@ -37,7 +42,7 @@ export function applyAliases(
   const result = { ...transcript };
   const renamed = new Map<string, string>();
   result.speakers = result.speakers.map((speaker, index) => {
-    const name = anonymize ? `Speaker ${index + 1}` : aliases[speaker.name]?.trim() || speaker.name;
+    const name = anonymize ? `Speaker ${index + 1}` : ownAlias(aliases, speaker.name) || speaker.name;
     renamed.set(speaker.name.toLowerCase(), name);
     return { ...speaker, name };
   });
@@ -51,14 +56,14 @@ export function applyAliases(
         const { email: _email, details: _details, ...rest } = participant;
         return { ...rest, name: spoken ?? `Participant ${others}` };
       }
-      return { ...participant, name: spoken ?? (aliases[participant.name]?.trim() || participant.name) };
+      return { ...participant, name: spoken ?? (ownAlias(aliases, participant.name) || participant.name) };
     });
   }
   if (result.screenshots) {
     result.screenshots = result.screenshots.map((shot) => {
       if (!shot.sharer) return shot;
       const { sharer, ...rest } = shot;
-      const name = renamed.get(sharer.toLowerCase()) ?? (anonymize ? undefined : aliases[sharer]?.trim() || sharer);
+      const name = renamed.get(sharer.toLowerCase()) ?? (anonymize ? undefined : ownAlias(aliases, sharer) || sharer);
       return name ? { ...rest, sharer: name } : rest;
     });
   }
@@ -66,8 +71,7 @@ export function applyAliases(
 }
 
 /** Replaces email addresses, phone numbers, and custom patterns in the text. */
-export function applyRedaction(transcript: Transcript, rules: RedactionRules): RedactionResult {
-  const result = { ...transcript };
+export function textRedactor(rules: RedactionRules) {
   const invalid: string[] = [];
   const patterns: RegExp[] = [];
   if (rules.email) patterns.push(EMAIL_RE);
@@ -103,7 +107,18 @@ export function applyRedaction(transcript: Transcript, rules: RedactionRules): R
     return output;
   };
 
-  if (patterns.length === 0 && !rules.phone) return { transcript: result, count: 0, invalid };
+  return { redact, invalid, enabled: patterns.length > 0 || rules.phone, count: () => count };
+}
+
+export function applyRedaction(transcript: Transcript, rules: RedactionRules): RedactionResult {
+  const result = { ...transcript };
+  const redactor = textRedactor(rules);
+  const { redact, invalid } = redactor;
+  if (!redactor.enabled) return { transcript: result, count: 0, invalid };
+  result.meeting = { ...result.meeting, title: redact(result.meeting.title), host: redact(result.meeting.host) };
+  result.speakers = result.speakers.map((speaker) => ({ ...speaker, name: redact(speaker.name) }));
+  result.capture = { ...result.capture, adapter: redact(result.capture.adapter), warnings: result.capture.warnings.map(redact) };
+  let removedEmails = 0;
   result.segments = result.segments.map((segment) => {
     const text = redact(segment.text);
     return text === segment.text ? segment : { ...segment, text };
@@ -116,10 +131,13 @@ export function applyRedaction(transcript: Transcript, rules: RedactionRules): R
       const next = { ...participant, name: redact(participant.name) };
       if (next.role) next.role = redact(next.role);
       if (next.details) next.details = next.details.map(redact);
+      if (next.firstJoin) next.firstJoin = redact(next.firstJoin);
+      if (next.lastLeave) next.lastLeave = redact(next.lastLeave);
+      if (next.duration) next.duration = redact(next.duration);
       if (next.email) {
         if (rules.email) {
           delete next.email;
-          count += 1;
+          removedEmails += 1;
         } else {
           next.email = redact(next.email);
         }
@@ -130,7 +148,7 @@ export function applyRedaction(transcript: Transcript, rules: RedactionRules): R
   if (result.screenshots) {
     result.screenshots = result.screenshots.map((shot) => (shot.sharer ? { ...shot, sharer: redact(shot.sharer) } : shot));
   }
-  return { transcript: result, count, invalid };
+  return { transcript: result, count: redactor.count() + removedEmails, invalid };
 }
 
 export interface ViewFilter {

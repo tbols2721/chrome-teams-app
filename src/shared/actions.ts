@@ -2,14 +2,29 @@
 
 import type { Rendered } from '../core/pipeline';
 
+import { loadPolicyStrict } from './store';
+
+async function clipboardAllowed(): Promise<boolean> {
+  try {
+    const policy = await loadPolicyStrict();
+    return !policy.clipboardDisabled && !policy.exportDisabled;
+  } catch {
+    return false;
+  }
+}
+
 /** Copies text to the clipboard. Returns false when the browser refuses. */
 export async function copyText(text: string): Promise<boolean> {
+  if (!(await clipboardAllowed())) return false;
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
     // Continue with the older method. It works in some frames where the new API does not.
   }
+  // Keep private text out of site DOMs. Recheck managed policy before fallback.
+  if (location.protocol !== 'chrome-extension:') return false;
+  if (!(await clipboardAllowed())) return false;
   try {
     const area = document.createElement('textarea');
     area.value = text;
@@ -35,8 +50,7 @@ export function downloadRendered(rendered: Rendered): void {
   link.href = url;
   link.download = rendered.filename;
   link.style.display = 'none';
-  document.body.append(link);
+  // Chromium supports activation of a detached anchor. Keep the private URL out of the page.
   link.click();
-  link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }

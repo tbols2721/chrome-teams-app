@@ -18,6 +18,7 @@
 // in order, so the lines are not recorded two times. Translated captions use
 // the same elements, so the recorder saves the language that the user sees.
 
+import { MAX_FIELD, MAX_RECORD_LINES } from '../shared/capture-boundary';
 import type { Participant } from '../core/participants';
 import type { Screenshot } from '../core/screenshots';
 import type { RawRow } from '../core/model';
@@ -36,7 +37,7 @@ export const CAPTION_REGION_SELECTORS = [
 ];
 
 const SPEAKER_SEARCH_DEPTH = 8;
-export const MAX_CAPTION_LINES = 20_000;
+export const MAX_CAPTION_LINES = MAX_RECORD_LINES;
 
 export interface CaptionLine {
   id: number;
@@ -75,7 +76,7 @@ interface Binding {
 }
 
 function clean(text: string | null | undefined): string {
-  return (text ?? '').replace(/\s+/g, ' ').trim();
+  return (text ?? '').slice(0, MAX_FIELD).replace(/\s+/g, ' ').trim();
 }
 
 function words(text: string): string[] {
@@ -145,7 +146,8 @@ function queryFirst(scope: ParentNode, selectors: string[]): Element | null {
 /** The caption text elements, from the first selector that finds any. */
 export function captionSpans(doc: Document): Element[] {
   for (const selector of CAPTION_TEXT_SELECTORS) {
-    const found = [...doc.querySelectorAll(selector)];
+    const matches = doc.querySelectorAll(selector);
+    const found = Array.from({ length: Math.min(matches.length, 256) }, (_, i) => matches[i]!);
     // The wide fallback can match an element inside a text element. Keep the outer one.
     const outer = found.filter((element) => !found.some((other) => other !== element && other.contains(element)));
     if (outer.length > 0) return outer;
@@ -161,7 +163,7 @@ export function captionSpeaker(span: Element): string | null {
     if (author) {
       // A container with more than one caption is above the item. Stop there.
       if (captionCount(current) > 1) break;
-      return clean(author.textContent) || null;
+      return clean(author.textContent).slice(0, 256) || null;
     }
     current = current.parentElement;
   }
@@ -171,7 +173,7 @@ export function captionSpeaker(span: Element): string | null {
   let speaker: string | null = null;
   for (const selector of CAPTION_AUTHOR_SELECTORS) {
     for (const author of doc.querySelectorAll(selector)) {
-      if (author.compareDocumentPosition(span) & 4 /* FOLLOWING */) speaker = clean(author.textContent) || speaker;
+      if (author.compareDocumentPosition(span) & 4 /* FOLLOWING */) speaker = clean(author.textContent).slice(0, 256) || speaker;
     }
     if (speaker) return speaker;
   }
@@ -196,6 +198,7 @@ export class CaptionRecorder {
   private paused = false;
   private hadPause = false;
   private full = false;
+  private textChars = 0;
 
   constructor(private readonly now: () => number = () => Date.now()) {}
 
@@ -242,7 +245,7 @@ export class CaptionRecorder {
   }
 
   setTitle(title: string): void {
-    if (title && !this.title) this.title = title;
+    if (title && !this.title) this.title = title.slice(0, 512);
   }
 
   /** While paused, the recorder ignores new lines and changes, also after the pause ends. */
@@ -296,7 +299,7 @@ export class CaptionRecorder {
         this.lines.splice(this.lines.indexOf(line) + 1, 0, fresh);
         binding.line = fresh;
       } else {
-        line.text = text;
+        if (!this.changeText(line, text)) continue;
         line.lastChange = this.now();
         if (!line.speaker && speaker) line.speaker = speaker;
       }
@@ -364,7 +367,7 @@ export class CaptionRecorder {
             const line = this.lines[match]!;
             // An old line is final. Keep the recorded text unless the element has more.
             if (normalized(item.text).startsWith(normalized(line.text)) && item.text.length > line.text.length) {
-              line.text = item.text;
+              this.changeText(line, item.text);
               changed = true;
             }
             this.bound.set(item.span, { line, seen: item.text });
@@ -425,7 +428,7 @@ export class CaptionRecorder {
         // Only the newest recorded line can still change. Older lines take only more text.
         const grows = normalized(item.text).startsWith(normalized(line.text)) && item.text.length > line.text.length;
         if (item.text !== line.text && ((atEnd && at === overlap - 1) || grows)) {
-          line.text = item.text;
+          this.changeText(line, item.text);
           line.lastChange = this.now();
           changed = true;
         }
@@ -449,11 +452,20 @@ export class CaptionRecorder {
     return changed;
   }
 
+  private changeText(line: CaptionLine, text: string): boolean {
+    const chars = this.textChars - line.text.length + text.length;
+    if (chars > 1_000_000) { this.full = true; return false; }
+    this.textChars = chars;
+    line.text = text;
+    return true;
+  }
+
   private newLine(speaker: string | null, text: string, early: boolean): CaptionLine | null {
-    if (this.lines.length >= MAX_CAPTION_LINES) {
+    if (this.lines.length >= MAX_CAPTION_LINES || this.textChars + text.length > 1_000_000) {
       this.full = true;
       return null;
     }
+    this.textChars += text.length;
     const time = this.now();
     if (this.startedAt === 0) this.startedAt = time;
     return { id: this.nextId++, speaker, text, firstSeen: time, lastChange: time, ...(early ? { early } : {}) };
@@ -476,6 +488,7 @@ export class CaptionRecorder {
   /** Deletes the recorded lines. The lines on the screen now are not recorded again. */
   clear(): void {
     this.lines = [];
+    this.textChars = 0;
     for (const binding of this.bound.values()) binding.line = null;
     this.startedAt = 0;
     this.updatedAt = 0;
@@ -503,6 +516,7 @@ export class CaptionRecorder {
   restore(snapshot: CaptionSnapshot): void {
     this.bound.clear();
     this.lines = snapshot.lines.map((line) => ({ ...line }));
+    this.textChars = this.lines.reduce((total, line) => total + line.text.length, 0);
     this.nextId = this.lines.reduce((max, line) => Math.max(max, line.id), 0) + 1;
     this.startedAt = snapshot.startedAt;
     this.updatedAt = snapshot.updatedAt;

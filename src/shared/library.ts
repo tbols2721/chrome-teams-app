@@ -2,6 +2,7 @@
 // Only the service worker writes the library, one write after the other.
 // The side panel writes the bookmarks and notes of the meeting it shows.
 
+import { recordBytes, MAX_LIBRARY_ENTRIES, MAX_LOCAL_BYTES } from './capture-boundary';
 import { deleteShotsNow, pruneShotsNow, shotIds } from './screenshots';
 import { isTranscript, type Transcript } from '../core/model';
 import {
@@ -90,9 +91,12 @@ export async function writeTranscriptNow(
   activeProjectId = '',
   now = Date.now(),
 ): Promise<LibraryEntry | null> {
+  const size = recordBytes(model);
+  if (size === null || !isTranscript(model)) throw new Error('Recording exceeds the supported size or format.');
   const id = transcriptId(model);
   if ((await deletedIds()).includes(id)) return null;
   const all = await loadIndex();
+  if (!all.some(item => item.id === id) && all.length >= MAX_LIBRARY_ENTRIES) throw new Error('Saved meetings is full. Delete older meetings to free space.');
   const projectId = projectForSave(
     all.find((item) => item.id === id),
     activeProjectId,
@@ -100,7 +104,11 @@ export async function writeTranscriptNow(
   );
   const entry = entryFor(model, now, ended, projectId);
   const index = all.filter((item) => item.id !== id);
-  await chrome.storage.local.set({ [libraryItemKey(entry.id)]: model, [LIBRARY_INDEX_KEY]: sortEntries([entry, ...index]) });
+  const updates = { [libraryItemKey(entry.id)]: model, [LIBRARY_INDEX_KEY]: sortEntries([entry, ...index]) };
+  const [used, replaced] = await Promise.all([chrome.storage.local.getBytesInUse(null), chrome.storage.local.getBytesInUse(Object.keys(updates))]);
+  const indexBytes = new TextEncoder().encode(JSON.stringify(updates[LIBRARY_INDEX_KEY])).length;
+  if (used - replaced + size + indexBytes + 1024 > MAX_LOCAL_BYTES) throw new Error('Saved meetings is full. Delete older meetings to free space.');
+  await chrome.storage.local.set(updates);
   return entry;
 }
 

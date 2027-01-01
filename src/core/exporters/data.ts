@@ -12,7 +12,8 @@ import type { ExportOptions } from './types';
 
 export function renderJson(transcript: Transcript): string {
   // The screenshot images are files of their own; JSON keeps their times and sizes.
-  const data = transcript.screenshots ? { ...transcript, screenshots: transcript.screenshots.map(({ data: _data, ...shot }) => shot) } : transcript;
+  const { recordingId: _localId, ...capture } = transcript.capture;
+  const data = { ...transcript, capture, ...(transcript.screenshots ? { screenshots: transcript.screenshots.map(({ takenAt, offsetMs, width, height, sharer, trigger }) => ({ takenAt, offsetMs, width, height, sharer, trigger })) } : {}) };
   return `${JSON.stringify(data, null, 2)}\n`;
 }
 
@@ -30,11 +31,11 @@ export function renderCsv(transcript: Transcript): string {
   for (const segment of transcript.segments) {
     rows.push(
       [
-        String(segment.i),
+        Number.isSafeInteger(segment.i) && segment.i >= 0 ? String(segment.i) : '',
         csvText(formatShort(segment.startMs)),
         csvText(formatShort(segment.endMs)),
-        segment.startMs === null ? '' : String(segment.startMs),
-        segment.endMs === null ? '' : String(segment.endMs),
+        segment.startMs !== null && Number.isSafeInteger(segment.startMs) && segment.startMs >= 0 ? String(segment.startMs) : '',
+        segment.endMs !== null && Number.isSafeInteger(segment.endMs) && segment.endMs >= 0 ? String(segment.endMs) : '',
         csvText(speakerName(transcript, segment.speaker)),
         csvText(segment.text),
       ].join(','),

@@ -10,12 +10,14 @@ import { onRender } from './view';
 
 const report = el('pre', { class: 'preview' });
 
+const copyButton = el('button', { text: 'Copy diagnostics', on: { click: () => void reportCopy(copyText(report.textContent ?? ''), 'the diagnostics') } });
+
 export const diagnosticsSection = el('details', {}, [
   el('summary', { text: 'Diagnostics' }),
   el('p', { class: 'quiet small', text: 'This report has no transcript text and no names. Send it when you report a problem.' }),
   report,
   el('div', { class: 'row' }, [
-    el('button', { text: 'Copy diagnostics', on: { click: () => void reportCopy(copyText(report.textContent ?? ''), 'the diagnostics') } }),
+    copyButton,
     el('button', { text: 'Options', on: { click: () => void chrome.runtime.openOptionsPage() } }),
   ]),
 ]);
@@ -27,6 +29,7 @@ function startupMs(): number | null {
 }
 
 function render(): void {
+  copyButton.disabled = state.policy.clipboardDisabled || state.policy.exportDisabled;
   // Only while it is open: the report is not needed otherwise.
   if (!diagnosticsSection.open) return;
   const { model, settings, policy } = state;

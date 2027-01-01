@@ -3,6 +3,7 @@
 // ("shots:index"), so the clean-up does not load the images. The service
 // worker writes (inside serial()); the pages read.
 
+import { MAX_LOCAL_BYTES } from './capture-boundary';
 import type { Transcript } from '../core/model';
 import { shotKey, type Screenshot } from '../core/screenshots';
 
@@ -21,7 +22,10 @@ async function loadShotIndex(): Promise<Record<string, number>> {
 export async function saveShotNow(id: string, image: string, takenAt: number): Promise<boolean> {
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || image.length > MAX_IMAGE_CHARS || !IMAGE.test(image)) return false;
   const index = await loadShotIndex();
+  if (!(id in index) && Object.keys(index).length >= 2000) return false;
   index[id] = takenAt;
+  const [used, replaced] = await Promise.all([chrome.storage.local.getBytesInUse(null), chrome.storage.local.getBytesInUse([shotKey(id), SHOT_INDEX_KEY])]);
+  if (used - replaced + image.length + JSON.stringify(index).length + 1024 > MAX_LOCAL_BYTES) return false;
   await chrome.storage.local.set({ [shotKey(id)]: image, [SHOT_INDEX_KEY]: index });
   return true;
 }

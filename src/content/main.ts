@@ -1,5 +1,6 @@
 // The content script. It is the only part of the extension that reads the Teams page.
 
+import { isTeamsOrigin } from '../shared/capture-boundary';
 import { checkCompleteness } from '../core/completeness';
 import { getExporter } from '../core/exporters';
 import { buildTranscript, type RawRow, type Segment, type Transcript } from '../core/model';
@@ -87,6 +88,7 @@ let captionLiveTimer: ReturnType<typeof setTimeout> | undefined;
 let captionsAbsentSince = 0;
 /** The recording of an earlier meeting in this tab, until the user saves or deletes it. */
 let previousRecording: CaptionSnapshot | null = null;
+let restoredRecording = false;
 /** The people that the page listed (People panel, attendance report) since this recording started. */
 let participants: Participant[] = [];
 let participantTimer: ReturnType<typeof setTimeout> | undefined;
@@ -115,6 +117,23 @@ let alertFloor = 0;
 const alerted = new Map<number, Set<string>>();
 let matcher: { key: string; match: (text: string) => string[] } | null = null;
 const isTop = window === window.top;
+const meetingFrame = isTeamsOrigin(location.origin) && Array.from(location.ancestorOrigins).every(isTeamsOrigin);
+let recordingRoute = location.href;
+
+// Do not carry a recording across an in-document route change either.
+function checkRoute(): void {
+  if (recordingRoute === location.href) return;
+  recordingRoute = location.href;
+  abort?.abort();
+  recorder.clear();
+  restoredRecording = false;
+  previousRecording = null;
+  participants = []; shots = []; savedRecap = null; pushed = null; networkRows = null; panel = null;
+  endHandled = false; captionsAbsentSince = 0; captionsLive = false; callSeen = false; alerted.clear();
+  lastReport = '';
+  widget?.hide();
+}
+(window as Window & { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', checkRoute);
 
 function frameState(): FrameState {
   return {
@@ -144,18 +163,18 @@ function ensureWidget(): Widget {
           report();
         },
         onCaptionsClear: () => {
-          // Clear deletes the lines, also the library copy.
-          if (recorder.count > 0) void send({ type: 'library-delete', ids: [transcriptId(captionModel())] });
+          // The page can clear its live buffer, never a saved meeting or image.
+          checkRoute();
           clearTimeout(librarySaveTimer);
           librarySaveTimer = undefined;
           recorder.clear();
+          restoredRecording = false;
           participants = [];
-          if (shots.length > 0) void send({ type: 'screenshot-delete', ids: shots.map((shot) => shot.id) });
           shots = [];
           clearTimeout(captionSaveTimer);
           captionSaveTimer = undefined;
           void send({ type: 'captions-clear' });
-          widget?.setStatus('The recorded caption lines are deleted. New lines are recorded.');
+          widget?.setStatus('Live captions cleared. To delete a saved meeting, use Saved meetings in the side panel.');
           report();
         },
         onScreenshot: () => {
@@ -171,15 +190,13 @@ function ensureWidget(): Widget {
         },
         onPreviousDownload: () => {
           const snapshot = previousRecording;
-          if (snapshot) void runQuick('download', () => captionModel(snapshot));
+          if (snapshot) reviewRecording(captionModel(snapshot));
         },
         onPreviousDelete: () => {
-          if (previousRecording) void send({ type: 'library-delete', ids: [transcriptId(captionModel(previousRecording))] });
-          const earlierShots = previousRecording?.screenshots ?? [];
-          if (earlierShots.length > 0) void send({ type: 'screenshot-delete', ids: earlierShots.map((shot) => shot.id) });
+          checkRoute();
           previousRecording = null;
           void send({ type: 'captions-save', snapshot: null, previous: true });
-          widget?.setStatus('The earlier recording is deleted.');
+          widget?.setStatus('Earlier tab copy cleared. Saved meetings can only be deleted in the side panel.');
           report();
         },
         onTurnOnCaptions: () => void captionsOn(),
@@ -205,7 +222,7 @@ function report(): void {
   const captionsOn = captionCaptureOn(settings, policy);
   const visible =
     (state.found || (captionsOn && (state.captions > 0 || captionsLive || previousRecording !== null || captionsOffShown))) &&
-    settings.showWidget &&
+    meetingFrame && settings.showWidget &&
     !policy.exportDisabled;
   if (visible) {
     const current = ensureWidget();
@@ -243,6 +260,8 @@ function scheduleDetect(): void {
 
 /** Reads the live captions. A mutation in the page calls it, at most one time in each interval. */
 function scanCaptions(): void {
+  checkRoute();
+  if (!meetingFrame) return;
   lastCaptionScan = Date.now();
   if (!captionCaptureOn(settings, policy)) return;
   const live = CaptionRecorder.present(document);
@@ -278,11 +297,13 @@ function scanCaptions(): void {
  * Keeps the recording in the library, so it outlives the browser session. A
  * save after the end (the tab closes) keeps the meeting marked as ended.
  */
-function saveToLibrary(ended = endHandled): void {
+async function saveToLibrary(ended = endHandled): Promise<boolean> {
   clearTimeout(librarySaveTimer);
   librarySaveTimer = undefined;
-  if (recorder.count === 0 || !libraryOn(settings, policy) || !contextValid()) return;
-  void send({ type: 'library-save', model: captionModel(), ended });
+  if (recorder.count === 0 || !libraryOn(settings, policy) || !contextValid()) return false;
+  const response = await send<{ok: boolean; error?: string}>({ type: 'library-save', model: captionModel(), ended });
+  if (!response?.ok) widget?.setStatus(response?.error || 'Meeting not saved. Export the tab copy before closing.', 'error');
+  return response?.ok === true;
 }
 
 function scheduleLibrarySave(): void {
@@ -355,14 +376,15 @@ function checkMeeting(): void {
 function meetingEnded(): void {
   endHandled = true;
   saveCaptionsNow();
-  saveToLibrary(true);
   const lines = recorder.count;
-  const where = libraryOn(settings, policy)
-    ? 'in Saved meetings in the side panel'
-    : 'in this tab until the browser closes';
-  ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are saved ${where}.`, 'good');
+  const route = location.href;
+  void saveToLibrary(true).then(saved => {
+    if (location.href !== route || !endHandled) return;
+    if (saved) ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are saved in Saved meetings in the side panel.`, 'good');
+    else ensureWidget().setStatus(`The meeting ended. ${lines} caption lines are in this tab only. Export them before leaving.`, 'error');
+  });
   report();
-  if (settings.downloadOnEnd && !policy.exportDisabled) {
+  if (!restoredRecording && settings.downloadOnEnd && !policy.exportDisabled) {
     if (settings.noticeAccepted) {
       const model = captionModel();
       void runQuick('download', () => model);
@@ -407,6 +429,7 @@ function startNewMeeting(): void {
   void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
   endHandled = false;
   recorder.clear();
+  restoredRecording = false;
   participants = [];
   shots = [];
   lastShotSignature = null;
@@ -420,33 +443,36 @@ function startNewMeeting(): void {
  * there; with it off, it becomes the earlier recording, so it can still be
  * downloaded. The captions on the screen now are not recorded again.
  */
-function newMeetingByUser(): NewMeetingResponse {
+async function newMeetingByUser(): Promise<NewMeetingResponse> {
   const lines = recorder.count;
   captionsAbsentSince = 0;
   captionsOffDismissed = false;
   alerted.clear();
   if (lines === 0) return { ok: true, lines: 0, saved: false };
-  const saved = libraryOn(settings, policy) && contextValid();
+  const route = location.href;
+  const backup = { ...recorder.snapshot(), participants, screenshots: shots };
+  // Begin the write before the live buffer is cleared, but confirm its outcome.
+  const saving = saveToLibrary(true);
   clearTimeout(captionSaveTimer);
   captionSaveTimer = undefined;
-  if (saved) {
-    saveToLibrary(true);
-  } else {
-    previousRecording = { ...recorder.snapshot(), participants, screenshots: shots };
-    void send({ type: 'captions-save', snapshot: previousRecording, previous: true });
-  }
   // A meeting that the user ends is a meeting end: the download setting applies.
-  if (settings.downloadOnEnd && !policy.exportDisabled && settings.noticeAccepted) {
+  if (!restoredRecording && settings.downloadOnEnd && !policy.exportDisabled && settings.noticeAccepted) {
     const model = captionModel();
     void runQuick('download', () => model);
   }
   void send({ type: 'captions-clear' });
   endHandled = false;
   recorder.clear();
+  restoredRecording = false;
   participants = [];
   shots = [];
   lastShotSignature = null;
   recorder.setPaused(false);
+  const saved = await saving;
+  if (!saved && location.href === route) {
+    previousRecording = backup;
+    void send({ type: 'captions-save', snapshot: backup, previous: true });
+  }
   const result = { ok: true, lines, saved };
   widget?.setStatus(newMeetingText(result), 'good');
   report();
@@ -519,20 +545,31 @@ function scheduleCaptionSave(): void {
 }
 
 async function restoreCaptions(adopted: CaptionSnapshot | null): Promise<void> {
+  const route = location.href;
+  if (!meetingFrame) return;
   if (!captionCaptureOn(settings, policy)) return;
   const stored = await send<{ current: unknown; previous: unknown } | null>({ type: 'captions-load' });
+  if (route !== location.href) return;
   if (isCaptionSnapshot(stored?.previous) && stored.previous.lines.length > 0) previousRecording = stored.previous;
   // The copy of this script from before an update has the newest lines.
   const saved = adopted && adopted.lines.length > 0 ? adopted : stored?.current;
   if (!isCaptionSnapshot(saved) || saved.lines.length === 0) return;
   if (Date.now() - saved.updatedAt > CAPTION_RESTORE_MAX_AGE_MS) return;
   recorder.restore(saved);
+  restoredRecording = true;
   participants = policy.participantsDisabled ? [] : sanitizeParticipants(saved.participants);
   shots = sanitizeScreenshots(saved.screenshots).map(({ data: _data, ...shot }) => shot);
   endHandled = saved.ended === true;
   // The captions were not on the page since the last change: the gap counts toward a new meeting.
   captionsAbsentSince = saved.updatedAt;
   if (adopted) saveCaptionsNow();
+}
+
+function reviewRecording(model: Transcript): void {
+  // Never put a restored transcript into page-owned export controls.
+  void send({ type: 'open-panel' });
+  void send({ type: 'model-captured', model });
+  widget?.setStatus('Use Copy or Download in the extension side panel.');
 }
 
 /** Restored lines were checked by the copy that recorded them. */
@@ -623,6 +660,8 @@ async function takeScreenshot(trigger: 'manual' | 'auto', found: FoundShare | nu
  * for one check, so a transition or a scroll is not taken.
  */
 function autoScreenshotTick(): void {
+  checkRoute();
+  if (!meetingFrame) return;
   if (!settings.autoScreenshots || policy.screenshotsDisabled || shooting || document.hidden && !captionsLive) return;
   const found = findShare(document, false);
   if (!found) {
@@ -653,6 +692,7 @@ function scheduleParticipantScan(): void {
 }
 
 function scanParticipants(): void {
+  if (!meetingFrame) return;
   if (policy.participantsDisabled) return;
   const read = readParticipants(document);
   if (read.length === 0) return;
@@ -752,7 +792,7 @@ async function capture(): Promise<Transcript> {
     model = withParticipants(model, mergeParticipants(model.participants ?? [], participants));
   }
   const lines = model.segments.length;
-  const saving = lines > 0 && autoSaveRecap(model);
+  const saving = lines > 0 && await autoSaveRecap(model);
   if (lines === 0) {
     widget?.setStatus('The capture found no transcript lines.', 'error');
   } else if (model.capture.method === 'captions') {
@@ -769,9 +809,10 @@ async function capture(): Promise<Transcript> {
 /**
  * Keeps a complete recap capture in Saved meetings, as a caption recording is
  * kept. An incomplete capture is not saved: the user can capture again, or
- * select Save to library. True when the save was sent.
+ * select Save to library. True only after the worker confirms persistence.
  */
-function autoSaveRecap(model: Transcript): boolean {
+async function autoSaveRecap(model: Transcript): Promise<boolean> {
+  if (!meetingFrame) return false;
   if (model.capture.method !== 'dom' && model.capture.method !== 'network') return false;
   if (!model.capture.complete || !libraryOn(settings, policy)) return false;
   const next: SavedRecap = {
@@ -782,10 +823,9 @@ function autoSaveRecap(model: Transcript): boolean {
     lines: model.segments.length,
   };
   const replaces = recapToReplace(savedRecap, next);
-  void send<{ ok: boolean }>({ type: 'library-save', model, ended: true, ...(replaces ? { replaces } : {}) }).then((response) => {
-    if (response?.ok) savedRecap = next;
-  });
-  return true;
+  const response = await send<{ ok: boolean }>({ type: 'library-save', model, ended: true, ...(replaces ? { replaces } : {}) });
+  if (response?.ok && location.href === next.href) savedRecap = next;
+  return response?.ok === true;
 }
 
 async function confirmNotice(current: Widget): Promise<boolean> {
@@ -797,6 +837,10 @@ async function confirmNotice(current: Widget): Promise<boolean> {
 
 /** Copy or download in the default format, from the widget or the popup. */
 async function runQuick(action: QuickAction, source?: () => Transcript): Promise<void> {
+  checkRoute();
+  if (!meetingFrame) return;
+  const route = location.href;
+  if (restoredRecording) { reviewRecording(source ? source() : captionModel()); return; }
   const current = ensureWidget();
   current.reveal();
   try {
@@ -817,6 +861,7 @@ async function runQuick(action: QuickAction, source?: () => Transcript): Promise
     const prepared = prepare(model, settings, policy, undefined, annotations);
     // Word and Web page show the screenshots: their images load only for the file.
     const withImages = action === 'download' && imageFormat(format) ? await withShotImages(prepared.transcript) : prepared.transcript;
+    if (route !== location.href) return;
     const rendered = renderExport(withImages, format, settings);
     const suffix = model.capture.complete ? '' : ' The transcript is not complete.';
     const label = getExporter(format).label;
@@ -869,6 +914,9 @@ function onRequest(
   _sender: chrome.runtime.MessageSender,
   respond: (response: CaptureResponse | NewMeetingResponse | ScreenshotResponse | { ok: boolean }) => void,
 ): boolean {
+  checkRoute();
+  // Optional embedded recaps support read-on-request, not automatic recording or page controls.
+  if (!meetingFrame && !['rx-capture', 'rx-cancel'].includes(message.type)) return false;
   if (message.type === 'rx-cancel') {
     abort?.abort();
     return false;
@@ -882,9 +930,9 @@ function onRequest(
   }
   if (message.type === 'rx-new-meeting') {
     // Each frame ends its own recording. Only a frame that had lines answers, so the answer has them.
-    const result = newMeetingByUser();
-    if (result.lines > 0) respond(result);
-    return false;
+    if (recorder.count === 0) return false;
+    void newMeetingByUser().then(respond);
+    return true;
   }
 
   const state = frameState();
@@ -928,7 +976,7 @@ async function init(adopted: CaptionSnapshot | null): Promise<void> {
   requestPayload();
   chrome.runtime.onMessage.addListener(onRequest);
   // The saved captions load before the recorder starts, so the new lines come after them.
-  // The worker keeps one copy for each frame.
+  // Only the same browser document and route can restore a session copy.
   await restoreCaptions(adopted);
   setAlertFloor();
   // The last lines before the page closes or loads again.
@@ -936,7 +984,7 @@ async function init(adopted: CaptionSnapshot | null): Promise<void> {
     saveCaptionsNow();
     saveToLibrary();
   });
-  if (isTop) meetingTimer = setInterval(checkMeeting, MEETING_CHECK_INTERVAL_MS);
+  if (isTop && meetingFrame) meetingTimer = setInterval(checkMeeting, MEETING_CHECK_INTERVAL_MS);
   setInterval(autoScreenshotTick, AUTO_SHOT_TICK_MS);
   pageObserver = new MutationObserver((records) => {
     if (!contextValid()) {
@@ -961,6 +1009,7 @@ async function init(adopted: CaptionSnapshot | null): Promise<void> {
 // clears the session storage, and the old copy can still read its own memory.
 interface LoadedFlag {
   alive(): boolean;
+  route?: string;
   captions?(): CaptionSnapshot | null;
 }
 const scope = globalThis as unknown as { recapExportLoaded?: boolean | LoadedFlag };
@@ -971,12 +1020,12 @@ const previousAlive = previousFlag ? previousFlag.alive() : false;
 if (!previousAlive) {
   let adopted: CaptionSnapshot | null = null;
   try {
-    const candidate = previousFlag?.captions?.() ?? null;
+    const candidate = previousFlag?.route === location.href ? previousFlag?.captions?.() ?? null : null;
     adopted = isCaptionSnapshot(candidate) ? candidate : null;
   } catch {
     adopted = null;
   }
-  const flag: LoadedFlag = { alive: contextValid, captions: () => (recorder.count > 0 ? currentSnapshot() : null) };
+  const flag: LoadedFlag = { get route() { return recordingRoute; }, alive: contextValid, captions: () => (recorder.count > 0 ? currentSnapshot() : null) };
   scope.recapExportLoaded = flag;
   // A widget that a dead copy left on the page.
   for (const stale of document.querySelectorAll('[data-recap-export="widget"]')) stale.remove();

@@ -2,8 +2,7 @@
 // capture buttons (capture, search the page, import a file, stop, screenshot,
 // new meeting), the progress of a capture, and the warnings.
 
-import { buildTranscript, isTranscript, type Transcript } from '../core/model';
-import { parseStreamJson, parseVtt } from '../core/parsers';
+import { readTranscriptFile } from '../core/file-import';
 import { libraryOn } from '../core/settings';
 import { formatDuration } from '../core/time';
 import { clear, el } from '../shared/dom';
@@ -147,28 +146,16 @@ async function takeScreenshot(): Promise<void> {
   }
 }
 
-/** A WebVTT file or a transcript JSON file (ours, or the JSON of Stream). */
-export function parseTranscriptFile(text: string, name: string): Transcript | null {
-  if (/^\uFEFF?WEBVTT/.test(text)) {
-    const rows = parseVtt(text);
-    return rows.length > 0 ? buildTranscript(rows, { meeting: { title: name, host: 'file' }, method: 'import', adapter: 'vtt-file' }) : null;
-  }
-  const parsed: unknown = JSON.parse(text);
-  if (isTranscript(parsed)) return parsed;
-  const rows = parseStreamJson(parsed);
-  return rows ? buildTranscript(rows, { meeting: { title: name, host: 'file' }, method: 'import', adapter: 'json-file' }) : null;
-}
-
 async function importFile(file: File): Promise<void> {
   try {
-    const next = parseTranscriptFile(await file.text(), file.name.replace(/\.[^.]+$/, ''));
+    const next = await readTranscriptFile(file);
     if (!next) throw new Error('not a transcript');
     state.viewingSaved = null;
     setModel(next);
     if (state.tabId !== null) void send({ type: 'set-model', tabId: state.tabId, model: next });
     setStatus(`Imported ${next.segments.length} lines from ${file.name}.`, 'good');
   } catch {
-    setStatus('The file is not a WebVTT transcript or a transcript JSON file.', 'error');
+    setStatus('Cannot import this transcript. Use a valid WebVTT or transcript JSON file (up to 2 MiB and 5,000 lines).', 'error');
   }
 }
 

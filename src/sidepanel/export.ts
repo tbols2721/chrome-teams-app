@@ -10,18 +10,17 @@ import { renderText } from '../core/exporters/text';
 import { buildFilename, exportOptions, prepare, renderExport, type Prepared, type Rendered } from '../core/pipeline';
 import { allowedFormats, DEFAULT_NOTICE, resolveFormat } from '../core/settings';
 import { formatShort, parseTimestamp } from '../core/time';
-import { NO_FILTER, speakerStats, type ViewFilter } from '../core/transforms';
+import { NO_FILTER, ownAlias, speakerStats, type ViewFilter } from '../core/transforms';
 import { copyText, downloadRendered } from '../shared/actions';
 import { clear, el } from '../shared/dom';
 import { send, type CaptureResponse } from '../shared/messages';
 import { imageFormat, withShotImages } from '../shared/screenshots';
-import { loadPolicy, loadSettings } from '../shared/store';
 import { currentAnnotations } from './annotations';
 import { setBusy } from './capture';
 import { adoptFresh } from './source';
 import { on, state } from './state';
 import { check, setStatus } from './ui';
-import { onRender, persist, scheduleRender, settingsSaved } from './view';
+import { freshPrivacy, onRender, persist, scheduleRender, settingsSaved } from './view';
 
 /** The preview shows at most this much text; the export has all of it. */
 const PREVIEW_LIMIT = 150_000;
@@ -139,14 +138,14 @@ function renderSpeakers(): void {
     });
     const alias = el('input', {
       type: 'text',
-      value: state.settings.aliases[entry.name] ?? '',
+      value: ownAlias(state.settings.aliases, entry.name) ?? '',
       placeholder: 'Rename',
       attrs: { 'aria-label': `New name for ${entry.name}` },
       on: {
         change: () => {
           const value = alias.value.trim();
           void persist((settings) => {
-            const aliases = { ...settings.aliases };
+            const aliases: Record<string, string> = Object.assign(Object.create(null), settings.aliases);
             if (value) aliases[entry.name] = value;
             else delete aliases[entry.name];
             return { aliases };
@@ -206,7 +205,7 @@ function renderPreview(): void {
   if (now.prepared.redactions > 0) parts.push(`${now.prepared.redactions} redactions`);
   if (exporter.binary) parts.push('the preview shows plain text');
   counts.textContent = parts.join(' \u00b7 ');
-  copyButton.disabled = exporter.binary || state.policy.exportDisabled;
+  copyButton.disabled = exporter.binary || state.policy.exportDisabled || state.policy.clipboardDisabled;
 }
 
 onRender(({ liveOnly }) => {
@@ -292,7 +291,7 @@ async function runExport(action: 'copy' | 'download'): Promise<void> {
   // The panel's storage-change event can still be waiting for a redraw. Read
   // the persisted settings and policy before preparing the actual file.
   try {
-    [state.settings, state.policy] = await Promise.all([loadSettings(), loadPolicy()]);
+    ({ settings: state.settings, policy: state.policy } = await freshPrivacy());
   } catch {
     setStatus('Could not read the settings. Check the privacy settings and try again.', 'error');
     return;
