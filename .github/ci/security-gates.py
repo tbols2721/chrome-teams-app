@@ -48,6 +48,18 @@ def sarif(folder):
                 result_count += 1
                 if (rules[rule] is not None and rules[rule] >= 7) or result.get("level") == "error":
                     high += 1
+                    if re.fullmatch(r"[a-zA-Z0-9/_-]{1,100}", rule):
+                        print("Blocking rule:", rule)
+                        for loc in result.get("locations", []):
+                            physical = loc.get("physicalLocation", {})
+                            uri = physical.get("artifactLocation", {}).get("uri", "")
+                            # Print only a path known to exist in the tracked checkout.
+                            for name in git("ls-files", "-z").split("\0"):
+                                if name and re.fullmatch(r"[a-zA-Z0-9/_.-]+", name) and (uri == name or uri.endswith("/" + name)):
+                                    line = physical.get("region", {}).get("startLine")
+                                    if isinstance(line, int) and 0 < line < 1000000:
+                                        print("Location:", name, line)
+                                    break
             runs += 1
     require(runs, "missing CodeQL run")
     print(f"CodeQL: {runs} runs; {result_count} reported results; {high} blocking.")
