@@ -21,11 +21,11 @@ if args[0]=='api':
    if not s.get('release') or not target.endswith('/'+str(s['release']['id'])) or 'draft=false' not in args or not s['release']['draft']:sys.exit(1)
    s['release']['draft']=False;put();mark('publish');sys.exit(0)
  if '--paginate' in args:
-  print(json.dumps([s['release']] if s.get('release') else []));sys.exit(0)
- if 'heads/main' in args[1]:print(s['main']);sys.exit(0)
+  print(json.dumps([s['release']] if s.get('release') else []));sys.exit(1 if s.get('partial')=='list' and 'download' in log.read_text() else 0)
+ if 'heads/main' in args[1]:print(s['main']);sys.exit(1 if s.get('partial')=='main' and 'download' in log.read_text() else 0)
  if '/commits/' in args[1] or '/ref/tags/' in args[1]:
   if not s.get('tag'):sys.exit(1)
-  print(s['tag']);sys.exit(0)
+  print(s['tag']);sys.exit(1 if s.get('partial')=='tag' and 'download' in log.read_text() else 0)
  if '/releases/assets/' in args[1]:
   a=next((a for a in s['release']['assets'] if str(a['id'])==args[1].split('/')[-1]),None)
   if not a:sys.exit(1)
@@ -84,6 +84,10 @@ class Publisher(unittest.TestCase):
  def test_replacement_id_or_same_size_digest_mismatch(self):
   for state in [dict(main=SHA,tag=SHA,release=self.release,replacement=True),dict(main=SHA,tag=SHA,release=dict(self.release,assets=[dict(self.release['assets'][0],digest='sha256:'+'0'*64),self.release['assets'][1]]))]:
    code,events=self.invoke(state);self.assertNotEqual(code,0);self.assertNotIn('publish',events)
+ def test_partial_valid_stdout_nonzero_fails_closed(self):
+  for fault in ['list','main','tag']:
+   with self.subTest(fault=fault):
+    code,events=self.invoke(dict(main=SHA,tag=SHA,release=self.release,partial=fault));self.assertNotEqual(code,0);self.assertIn('download',events);self.assertNotIn('publish',events)
  def test_stale_main_and_orphan(self):
   for state in [{'main':'b'*40},{'main':SHA,'tag':SHA}]:
    code,events=self.invoke(state);self.assertNotEqual(code,0);self.assertNotIn('publish',events);self.assertNotIn('reserve',events)
