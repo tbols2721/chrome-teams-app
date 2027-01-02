@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from datetime import date
 import html
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -164,27 +165,28 @@ def verify_body(expected,raw):
     actual=data['body'].encode();need(actual in (expected,expected.removesuffix(b'\n')),'release body differs from canonical notes')
 
 
-def verify_release_metadata(raw, expected_notes, current, target, draft, expected_sizes):
-    need(re.fullmatch('[a-f0-9]{40}',target) is not None and type(draft) is bool,'invalid expected release identity')
+def verify_release_metadata(raw, expected_notes, current, target, draft, expected_assets, expected_id):
+    need(re.fullmatch('[a-f0-9]{40}',target) is not None and type(draft) is bool and type(expected_id) is int and expected_id>0,'invalid expected release identity')
     need(0<len(raw)<=4*MAX_LEDGER,'invalid release descriptor size')
     data=json.loads(raw.decode('utf-8'),object_pairs_hook=unique)
-    need(type(data) is dict and set(data)=={'tagName','targetCommitish','isDraft','isPrerelease','assets','body'},'invalid release descriptor')
-    need(data['tagName']=='v'+current and data['targetCommitish']==target and data['isDraft'] is draft and data['isPrerelease'] is False,'unexpected release identity or state')
-    verify_body(expected_notes, json.dumps({'body':data['body']}).encode())
-    assets=data['assets'];need(type(assets) is list and len(assets)==len(expected_sizes)==2,'unexpected release assets')
-    seen=set()
+    need(type(data) is dict and type(data.get('id')) is int and data['id']==expected_id and data.get('tag_name')=='v'+current and data.get('target_commitish')==target and data.get('draft') is draft and data.get('prerelease') is False,'unexpected release identity or state')
+    verify_body(expected_notes, json.dumps({'body':data.get('body')}).encode())
+    assets=data.get('assets');need(type(assets) is list and len(assets)==len(expected_assets)==2,'unexpected release assets')
+    seen={};ids=set()
     for asset in assets:
-        need(type(asset) is dict and type(asset.get('name')) is str and asset['name'] in expected_sizes and asset['name'] not in seen and
-             type(asset.get('size')) is int and asset['size']==expected_sizes[asset['name']] and asset.get('state')=='uploaded','unexpected asset identity/size/state')
-        seen.add(asset['name'])
-    need(seen==set(expected_sizes),'missing expected release asset')
+        need(type(asset) is dict and type(asset.get('name')) is str and asset['name'] in expected_assets and asset['name'] not in seen and
+             type(asset.get('size')) is int and type(asset.get('id')) is int and asset['id']>0 and asset['id'] not in ids and
+             (asset['size'],asset.get('digest'))==expected_assets[asset['name']] and asset.get('state')=='uploaded','unexpected asset identity/size/digest/state')
+        seen[asset['name']]=asset['id'];ids.add(asset['id'])
+    need(set(seen)==set(expected_assets),'missing expected release asset')
+    return seen
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);group=p.add_mutually_exclusive_group(required=True)
     group.add_argument('--check',action='store_true');group.add_argument('--render',action='store_true');group.add_argument('--sync-doc',action='store_true');group.add_argument('--append-catalog',action='store_true')
     group.add_argument('--verify-zip',type=Path);group.add_argument('--notes',metavar='SHA256');group.add_argument('--verify-body',type=Path)
-    group.add_argument('--verify-release',nargs=4,metavar=('METADATA','NOTES','TAG_SHA','draft|public'))
+    group.add_argument('--verify-release',nargs=5,metavar=('METADATA','NOTES','TAG_SHA','draft|public','RELEASE_ID'))
     args=p.parse_args();current=current_version()
     if args.append_catalog:
         document=parse((ROOT/'changelog.json').read_bytes());old=document['releases'][0]['version']
@@ -204,9 +206,13 @@ def main():
     elif args.notes:sys.stdout.buffer.write(notes(document,current,args.notes))
     elif args.verify_body:verify_body(args.verify_body.read_bytes(),sys.stdin.buffer.read(4*MAX_LEDGER+1))
     elif args.verify_release:
-        meta,body,target,state=args.verify_release;need(state in ('draft','public'),'invalid release state')
-        archive='recap-export-'+current+'.zip';sizes={name:(ROOT/'release'/name).stat().st_size for name in (archive,archive+'.sha256')}
-        verify_release_metadata(Path(meta).read_bytes(),Path(body).read_bytes(),current,target,state=='draft',sizes)
+        meta,body,target,state,release_id=args.verify_release;need(state in ('draft','public') and re.fullmatch('[1-9][0-9]{0,19}',release_id),'invalid release state or ID')
+        archive='recap-export-'+current+'.zip';expected={}
+        for name in (archive,archive+'.sha256'):
+            path=ROOT/'release'/name;need(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=MAX_ZIP,'invalid expected asset')
+            with path.open('rb') as stream:expected[name]=(path.stat().st_size,'sha256:'+hashlib.file_digest(stream,'sha256').hexdigest())
+        assets=verify_release_metadata(Path(meta).read_bytes(),Path(body).read_bytes(),current,target,state=='draft',expected,int(release_id))
+        print(json.dumps(assets,sort_keys=True,separators=(',',':')))
 
 
 if __name__=='__main__':

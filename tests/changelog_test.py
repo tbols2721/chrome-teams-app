@@ -28,12 +28,12 @@ class Ledger(unittest.TestCase):
         for raw in [json.dumps({'body':expected.decode()+'\n'}).encode(),b'{"body":"bad","body":"bad"}',b'{"body":true}',b'{"body":"bad","extra":1}']:
             with self.assertRaises(ValueError):C['verify_body'](expected,raw)
     def test_release_metadata(self):
-        body=C['notes'](D,'0.7.4','a'*64);target='b'*40
-        sizes={'recap-export-0.7.4.zip':12,'recap-export-0.7.4.zip.sha256':80}
-        obj={'tagName':'v0.7.4','targetCommitish':target,'isDraft':True,'isPrerelease':False,'body':body.decode(),'assets':[{'name':n,'size':size,'state':'uploaded'} for n,size in sizes.items()]}
-        C['verify_release_metadata'](json.dumps(obj).encode(),body,'0.7.4',target,True,sizes)
-        for key,value in [('isDraft',1),('isPrerelease',True),('targetCommitish','c'*40),('tagName','v0.7.3'),('body','changed'),('assets',obj['assets'][:1]),('assets',[obj['assets'][0],obj['assets'][0]]),('assets',[dict(obj['assets'][0],size=True),obj['assets'][1]]),('assets',[dict(obj['assets'][0],state='starter'),obj['assets'][1]])]:
-            with self.subTest(key=key,value=value),self.assertRaises(ValueError):C['verify_release_metadata'](json.dumps(dict(obj,**{key:value})).encode(),body,'0.7.4',target,True,sizes)
+        body=C['notes'](D,'0.7.4','a'*64);target='b'*40;release_id=123
+        expected={'recap-export-0.7.4.zip':(12,'sha256:'+'d'*64),'recap-export-0.7.4.zip.sha256':(80,'sha256:'+'e'*64)}
+        obj={'id':release_id,'tag_name':'v0.7.4','target_commitish':target,'draft':True,'prerelease':False,'body':body.decode(),'assets':[{'id':i+1,'name':n,'size':pair[0],'digest':pair[1],'state':'uploaded'} for i,(n,pair) in enumerate(expected.items())]}
+        self.assertEqual(C['verify_release_metadata'](json.dumps(obj).encode(),body,'0.7.4',target,True,expected,release_id),{n:i+1 for i,n in enumerate(expected)})
+        for key,value in [('id',999),('draft',1),('prerelease',True),('target_commitish','c'*40),('tag_name','v0.7.3'),('body','changed'),('assets',obj['assets'][:1]),('assets',[obj['assets'][0],obj['assets'][0]]),('assets',[dict(obj['assets'][0],size=True),obj['assets'][1]]),('assets',[dict(obj['assets'][0],digest='sha256:'+'0'*64),obj['assets'][1]]),('assets',[dict(obj['assets'][0],state='starter'),obj['assets'][1]])]:
+            with self.subTest(key=key,value=value),self.assertRaises(ValueError):C['verify_release_metadata'](json.dumps(dict(obj,**{key:value})).encode(),body,'0.7.4',target,True,expected,release_id)
     def test_zip_bytes_and_ambiguity(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'check.zip'

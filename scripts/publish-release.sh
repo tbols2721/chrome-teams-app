@@ -17,28 +17,43 @@ trap 'rm -rf -- "$scratch"' EXIT
 python3 -B scripts/changelog.py --notes "$sum" > "$scratch/notes.md"
 current_main() { [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]; }
 tag_commit() { gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha; }
-release_metadata() { gh release view "$tag" --json tagName,targetCommitish,isDraft,isPrerelease,assets,body > "$scratch/state.json"; }
+# The authenticated releases list includes drafts. Count all paginated matches
+# rather than mistaking failed or ambiguous tag lookup for absence.
+select_release() {
+  gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -ser --arg tag "$tag" '[.[][] | select(.tag_name==$tag)] | if length==0 then "absent" elif length==1 and (.[0].id|type)=="number" and .[0].id>0 and (.[0].id|floor)==.[0].id then .[0].id|tostring else error("ambiguous release identity") end'
+}
+release_metadata() { gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$scratch/state.json"; }
+assert_release() { [[ "$(select_release)" == "$release_id" ]]; }
 verify_remote() {
-  local state="$1" target="$2" download
+  local state="$1" target="$2" download name asset bytes
+  assert_release
   release_metadata
-  python3 -B scripts/changelog.py --verify-release "$scratch/state.json" "$scratch/notes.md" "$target" "$state"
+  python3 -B scripts/changelog.py --verify-release "$scratch/state.json" "$scratch/notes.md" "$target" "$state" "$release_id" > "$scratch/assets-current.json"
+  if [[ -e "$scratch/assets-pinned.json" ]]; then cmp "$scratch/assets-current.json" "$scratch/assets-pinned.json"; else cp "$scratch/assets-current.json" "$scratch/assets-pinned.json"; fi
   [[ "$(tag_commit)" == "$target" ]]
   download="$(mktemp -d "$scratch/assets.XXXXXX")"
-  gh release download "$tag" --pattern "$zip" --pattern "${zip}.sha256" --dir "$download"
-  [[ "$(find "$download" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)" == "$(printf '%s\n' "$zip" "${zip}.sha256" | sort)" ]]
-  [[ -f "$download/$zip" && ! -L "$download/$zip" && -f "$download/$zip.sha256" && ! -L "$download/$zip.sha256" ]]
-  cmp "$download/$zip" "release/$zip"
-  cmp "$download/$zip.sha256" "release/$zip.sha256"
+  for name in "$zip" "$zip.sha256"; do
+    asset="$(jq -er --arg name "$name" '.[$name]' "$scratch/assets-pinned.json")"
+    [[ "$asset" =~ ^[1-9][0-9]{0,19}$ ]]
+    bytes="$(stat -c %s "release/$name")"
+    gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset" -H 'Accept: application/octet-stream' | head -c "$((bytes+1))" > "$download/$name"
+    cmp "$download/$name" "release/$name"
+  done
   python3 -B scripts/changelog.py --verify-zip "$download/$zip"
+  assert_release
   release_metadata
-  python3 -B scripts/changelog.py --verify-release "$scratch/state.json" "$scratch/notes.md" "$target" "$state"
+  python3 -B scripts/changelog.py --verify-release "$scratch/state.json" "$scratch/notes.md" "$target" "$state" "$release_id" > "$scratch/assets-current.json"
+  cmp "$scratch/assets-current.json" "$scratch/assets-pinned.json"
   [[ "$(tag_commit)" == "$target" ]]
 }
 current_main || { echo 'Tested SHA is no longer main.'; exit 1; }
-if release_metadata 2>/dev/null; then
+release_id="$(select_release)"
+if [[ "$release_id" != absent ]]; then
+  [[ "$release_id" =~ ^[1-9][0-9]{0,19}$ ]]
+  release_metadata
   target="$(tag_commit)"
   [[ "$target" =~ ^[0-9a-f]{40}$ ]]
-  if [[ "$(jq -r .isDraft "$scratch/state.json")" == false ]]; then
+  if [[ "$(jq -r .draft "$scratch/state.json")" == false ]]; then
     # Documentation-only main runs may reuse an existing identical published version.
     git merge-base --is-ancestor "$target" "$GITHUB_SHA"
     verify_remote public "$target"
@@ -60,12 +75,15 @@ else
   current_main || exit 1
   gh release create "$tag" --draft --verify-tag "release/$zip" "release/${zip}.sha256" \
     --target "$GITHUB_SHA" --title "Recap Export ${VERSION}" --notes-file "$scratch/notes.md"
+  release_id="$(select_release)"
+  [[ "$release_id" =~ ^[1-9][0-9]{0,19}$ ]]
 fi
 # Publication is permitted only after exact draft metadata, body and both
 # downloaded asset bytes pass, and the immutable tag and current main agree.
 verify_remote draft "$GITHUB_SHA"
 current_main || exit 1
 [[ "$(tag_commit)" == "$GITHUB_SHA" ]]
-gh release edit "$tag" --draft=false
+assert_release
+gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false --silent
 verify_remote public "$GITHUB_SHA"
 echo "Published and verified $tag."
