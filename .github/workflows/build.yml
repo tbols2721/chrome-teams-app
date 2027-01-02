@@ -116,6 +116,7 @@ jobs:
         run: npm audit --audit-level=high --registry=https://registry.npmjs.org
       - name: Self-test policy gates
         run: |
+          python3 -B tests/changelog_test.py
           python3 .github/ci/test-security-gates.py
           python3 -I -B .github/ci/test-verify-candidate.py
 
@@ -184,17 +185,8 @@ jobs:
           sum="$(sha256sum -- "release/$zip" | cut -d' ' -f1)"
           current_main() { [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]; }
           current_main || { echo "::error::Tested SHA is no longer main."; exit 1; }
-          cat > notes.md <<EOF
-          ## Install
-
-          1. Download **${zip}** below, or clone the repository and select its repository root.
-          2. Open \`chrome://extensions\` and turn on **Developer mode** (top right).
-          3. Drag the ZIP onto the page or unzip it to a permanent folder and select **Load unpacked**. For a Git checkout, load the repository root once (or keep your existing \`dist/\` installation), then run \`git pull --ff-only\` and click Reload on the existing card.
-
-          See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for the full guide.
-
-          SHA-256 of the ZIP: \`${sum}\`
-          EOF
+          python3 -B scripts/changelog.py --verify-zip "release/$zip"
+          python3 -B scripts/changelog.py --notes "$sum" > notes.md
           if gh release view "$tag" >/dev/null 2>&1; then
             # A documentation-only rebuild can reuse the same version, but never overwrite a release.
             mkdir -p existing
@@ -204,7 +196,8 @@ jobs:
               echo "::error::Version $VERSION is already published with different bytes. Bump the version."
               exit 1
             }
-            echo "Release $tag already exists with identical bytes."
+            gh release view "$tag" --json body | python3 -B scripts/changelog.py --verify-body notes.md
+            echo "Release $tag already exists with identical bytes and notes."
           else
             # Do not point an existing tag at a different commit, or make a release for it silently.
             if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
@@ -220,5 +213,6 @@ jobs:
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
             current_main || { echo "::error::Main changed after tag reservation; manual review required."; exit 1; }
             gh release create "$tag" --verify-tag "release/$zip" "release/${zip}.sha256" \
-              --target "$GITHUB_SHA" --title "Recap Export ${VERSION}" --notes-file notes.md --generate-notes
+              --target "$GITHUB_SHA" --title "Recap Export ${VERSION}" --notes-file notes.md
+            gh release view "$tag" --json body | python3 -B scripts/changelog.py --verify-body notes.md
           fi

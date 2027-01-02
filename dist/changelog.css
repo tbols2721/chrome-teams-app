@@ -1,0 +1,8 @@
+body.changelog { max-width: 42rem; padding: 1.5rem 1rem 3rem; font-size: 1rem; line-height: 1.6; }
+.changelog h1 { font-size: 2rem; font-weight: 650; }
+.changelog section { border-block-start: 1px solid var(--line); padding-block: 1rem; margin-block-start: 1rem; overflow-wrap: anywhere; }
+.changelog h2 { font-size: 1.2rem; margin: 0 0 .25rem; }
+.changelog ul { margin-block: .75rem 0; padding-inline-start: 1.4rem; }
+.changelog li + li { margin-block-start: .5rem; }
+.changelog .history-link { min-height: 48px; }
+.changelog .quiet { font-size: .875rem; }

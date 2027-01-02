@@ -31,6 +31,7 @@ npm ci --no-audit --no-fund
 npm run typecheck
 npm test
 npm run build
+python3 -B scripts/changelog.py --check
 if [[ "${run_e2e}" == true ]]; then
   npm run e2e
   if [[ "$dist_only" == false ]]; then RECAP_EXTENSION_DIR="$PWD" npm run e2e; fi
@@ -53,6 +54,7 @@ with ZipFile(Path("release") / sys.argv[1], "w", compression=ZIP_STORED) as arch
             info.external_attr = 0o100644 << 16
             archive.writestr(info, file.read_bytes())
 PYZIP
+python3 -B scripts/changelog.py --verify-zip "release/${artifact}"
 (cd release && sha256sum "${artifact}" > "${artifact}.sha256")
 
 echo "Built release/${artifact}"

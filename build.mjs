@@ -1,5 +1,6 @@
 // Builds the extension into dist/. Usage: node build.mjs [--watch]
 import { build, context } from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 
 const watch = process.argv.includes('--watch');
@@ -66,16 +67,19 @@ const statics = [
   ['third-party/README.md', 'licenses/README.md'],
   ['src/managed-schema.json', 'managed-schema.json'],
   ['src/ui.css', 'ui.css'],
+  ['src/changelog.css', 'changelog.css'],
   ['src/icons', 'icons'],
   ['src/sidepanel/index.html', 'sidepanel/index.html'],
   ['src/popup/index.html', 'popup/index.html'],
   ['src/options/index.html', 'options/index.html'],
 ];
 
+execFileSync('python3', ['-B', 'scripts/changelog.py', '--check'], { stdio: 'inherit' });
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
 await mkdir(`${outdir}/licenses`, { recursive: true });
 for (const [from, to] of statics) await cp(from, `${outdir}/${to}`, { recursive: true });
+execFileSync('python3', ['-B', 'scripts/changelog.py', '--render'], { stdio: 'inherit' });
 
 // Chrome also accepts the repository root with only this generated manifest.
 // All runtime files remain in dist/, where the ZIP and older installs use them.

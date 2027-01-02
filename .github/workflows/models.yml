@@ -72,6 +72,7 @@ jobs:
           npm version patch --no-git-tag-version
           sed -i -E "s/^Version [0-9]+\.[0-9]+\.[0-9]+\./Version $(jq -r .version package.json)./" README.md
           node --input-type=module -e 'import fs from "node:fs"; const path = "src/manifest.json"; const m = JSON.parse(fs.readFileSync(path)); m.version = JSON.parse(fs.readFileSync("package.json")).version; fs.writeFileSync(path, JSON.stringify(m, null, 2) + "\n");'
+          python3 -B scripts/changelog.py --append-catalog
 
       - name: Check, test, and package
         if: steps.diff.outputs.changed == 'true'
@@ -80,7 +81,7 @@ jobs:
       - name: Prepare tested changes (no write permission)
         if: steps.diff.outputs.changed == 'true'
         run: |
-          git add -- src/core/models.json src/manifest.json package.json package-lock.json README.md dist/ manifest.json
+          git add -- src/core/models.json src/manifest.json package.json package-lock.json README.md changelog.json CHANGELOG.md dist/ manifest.json
           mkdir -p "$RUNNER_TEMP/catalog-update"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/catalog-update/base.sha"
           git diff --cached --binary --full-index --no-renames > "$RUNNER_TEMP/catalog-update/models.patch"

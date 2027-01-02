@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "releases": [
+    {
+      "version": "0.7.4",
+      "date": "2027-01-01",
+      "changes": [
+        {
+          "kind": "Added",
+          "text": "Open What's new from the toolbar popup or Options to read this version and previous release notes offline."
+        },
+        {
+          "kind": "Improved",
+          "text": "Release notes use one checked source for the extension, repository history and GitHub release."
+        }
+      ]
+    },
+    {
+      "version": "0.7.3",
+      "date": "2027-01-01",
+      "changes": [
+        {
+          "kind": "Fixed",
+          "text": "Corrected data handling, recording boundaries and WebVTT export parsing."
+        },
+        {
+          "kind": "Improved",
+          "text": "Strengthened the test and release pipeline and updated tested dependencies."
+        }
+      ]
+    },
+    {
+      "version": "0.7.2",
+      "date": "2026-12-31",
+      "changes": [
+        {
+          "kind": "Improved",
+          "text": "Load the repository root as an unpacked Chrome extension, while retaining existing dist folder installations."
+        }
+      ]
+    },
+    {
+      "version": "0.7.1",
+      "date": "2026-12-31",
+      "changes": [
+        {
+          "kind": "Fixed",
+          "text": "Wait for virtual recap rows, report interrupted captures and preserve WebVTT speaker aliases."
+        },
+        {
+          "kind": "Improved",
+          "text": "Ship the checked-in unpacked extension and include third-party license notices."
+        }
+      ]
+    },
+    {
+      "version": "0.7.0",
+      "date": "2026-12-17",
+      "changes": [
+        {
+          "kind": "Improved",
+          "text": "Send only changed live-caption lines and load AI libraries when needed to improve long-meeting performance."
+        },
+        {
+          "kind": "Improved",
+          "text": "Added performance test budgets and refreshed the built-in model list."
+        }
+      ]
+    },
+    {
+      "version": "0.6.0",
+      "date": "2026-12-17",
+      "changes": [
+        {
+          "kind": "Added",
+          "text": "Search saved meetings locally, create structured meeting notes and save custom AI questions."
+        },
+        {
+          "kind": "Improved",
+          "text": "Automatically save completed recap captures and improve library and AI cache handling."
+        }
+      ]
+    },
+    {
+      "version": "0.5.0",
+      "date": "2026-12-17",
+      "changes": [
+        {
+          "kind": "Added",
+          "text": "Choose ChatGPT as another optional Ask AI provider, using your own API key."
+        },
+        {
+          "kind": "Added",
+          "text": "Capture shared-content screenshots, include participant lists in exports and start a new meeting recording."
+        }
+      ]
+    },
+    {
+      "version": "0.4.0",
+      "date": "2026-12-17",
+      "changes": [
+        {
+          "kind": "Added",
+          "text": "Earliest published release in this history: transcript export, live captions, local meeting library and optional Ask Claude."
+        }
+      ]
+    }
+  ]
+}
