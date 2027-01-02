@@ -550,6 +550,7 @@ async function main(): Promise<void> {
 
   app.append(
     el('h1', { text: 'Recap Export options' }),
+    el('a', { class: 'history-link', text: "What's new", attrs: { href: '../changelog/index.html' } }),
     el('p', {
       class: 'quiet',
       text: 'Settings stay on this device. The extension sends no data to a server, except your questions to the AI provider that you select when you turn on Ask AI.',

@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import re
+import runpy
 import subprocess
 
 
@@ -192,7 +193,8 @@ def validate_patch(folder, base):
     git("apply", "--cached", "--binary", "--whitespace=nowarn", str(patch))
     changed = set(git("diff", "--cached", "--no-renames", "--name-only", "-z").split("\0")[:-1])
     core = {"src/core/models.json", "src/manifest.json", "manifest.json", "dist/manifest.json",
-            "package.json", "package-lock.json", "README.md"}
+            "package.json", "package-lock.json", "README.md", "changelog.json", "CHANGELOG.md",
+            "dist/changelog/history.json", "dist/changelog/index.html"}
     require(core <= changed, "incomplete release")
     base_dist = set(git("ls-tree", "-r", "--name-only", base, "--", "dist").splitlines())
     for path in changed:
@@ -231,6 +233,17 @@ def validate_patch(folder, base):
         for model in models:
             require(set(model) == {"id", "name"} and re.fullmatch(r"[A-Za-z0-9._:/-]{1,160}", model["id"])
                     and len(model["name"]) <= 80 and model["name"].isprintable(), "invalid catalog entry")
+    # Load only trusted base code, not a script from the staged patch. The
+    # catalog update may add precisely one fixed note; earlier notes are immutable.
+    changelog = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/changelog.py"))
+    before = changelog["parse"](blob(base, "changelog.json"))
+    require(blob(base, "changelog.json") == changelog["canonical"](before), "base changelog not canonical")
+    expected = changelog["append_catalog"](before, old_version, new_version, catalog["updatedAt"])
+    for path, data in (("changelog.json", changelog["canonical"](expected)),
+                       ("CHANGELOG.md", changelog["markdown"](expected)),
+                       ("dist/changelog/history.json", changelog["canonical"](expected)),
+                       ("dist/changelog/index.html", changelog["page"](expected))):
+        require(blob("", path) == data, "catalog changelog postimage differs from trusted append")
     print(f"Validated {len(changed)} staged paths for patch version {new_version}.")
 
 

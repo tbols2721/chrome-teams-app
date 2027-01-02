@@ -215,3 +215,7 @@ details.notes-section { margin: 6px 0; }
    conversation keeps its length down itself (WINDOW_LINES in conversation.ts). */
 pre.preview { contain: content; }
 .conversation .earlier { display: block; width: 100%; margin: 2px 0 6px; }
+
+/* A local extension-page link; no provider request or new permission. */
+.history-link { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 12px; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; text-decoration: underline; text-underline-offset: .15em; }
+.history-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

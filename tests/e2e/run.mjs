@@ -3,6 +3,7 @@
 // Set CHROME to the path of Chrome for Testing or Chromium.
 import assert from 'node:assert/strict';
 import { checkRequestPrivacy } from './request-privacy.mjs';
+import { checkChangelog } from './changelog.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -985,6 +986,7 @@ try {
   await popup.getByRole('button', { name: 'Open the side panel' }).waitFor();
   await popup.screenshot({ path: path.join(shots, '7-popup.png') });
   step('the popup loads');
+  await checkChangelog(context, extensionId, popupPage, optionsPage, JSON.parse(readFileSync(path.join(root, 'changelog.json'), 'utf8')));
 
   assert.deepEqual(problems, [], 'console errors or page errors');
   step('no console errors and no content security policy violations');

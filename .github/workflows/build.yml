@@ -116,6 +116,8 @@ jobs:
         run: npm audit --audit-level=high --registry=https://registry.npmjs.org
       - name: Self-test policy gates
         run: |
+          python3 -B tests/changelog_test.py
+          python3 -B tests/publish_release_test.py
           python3 .github/ci/test-security-gates.py
           python3 -I -B .github/ci/test-verify-candidate.py
 
@@ -160,6 +162,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Read version
         run: |
@@ -172,53 +175,7 @@ jobs:
           name: recap-export
           path: release/
 
-      - name: Publish
+      - name: Publish verified draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="v${VERSION}"
-          zip="recap-export-${VERSION}.zip"
-          # No remote-supplied checksum is interpreted as a filename.
-          (cd release && sha256sum -- "$zip" | cmp - "${zip}.sha256")
-          sum="$(sha256sum -- "release/$zip" | cut -d' ' -f1)"
-          current_main() { [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]; }
-          current_main || { echo "::error::Tested SHA is no longer main."; exit 1; }
-          cat > notes.md <<EOF
-          ## Install
-
-          1. Download **${zip}** below, or clone the repository and select its repository root.
-          2. Open \`chrome://extensions\` and turn on **Developer mode** (top right).
-          3. Drag the ZIP onto the page or unzip it to a permanent folder and select **Load unpacked**. For a Git checkout, load the repository root once (or keep your existing \`dist/\` installation), then run \`git pull --ff-only\` and click Reload on the existing card.
-
-          See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for the full guide.
-
-          SHA-256 of the ZIP: \`${sum}\`
-          EOF
-          if gh release view "$tag" >/dev/null 2>&1; then
-            # A documentation-only rebuild can reuse the same version, but never overwrite a release.
-            mkdir -p existing
-            gh release download "$tag" --pattern "$zip" --pattern "${zip}.sha256" --dir existing
-            (cd existing && sha256sum -- "$zip" | cmp - "${zip}.sha256")
-            cmp "existing/$zip" "release/$zip" || {
-              echo "::error::Version $VERSION is already published with different bytes. Bump the version."
-              exit 1
-            }
-            echo "Release $tag already exists with identical bytes."
-          else
-            # Do not point an existing tag at a different commit, or make a release for it silently.
-            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-              echo "::error::Tag $tag already exists without a release. Resolve explicitly."
-              exit 1
-            else
-              status=$?
-              [[ "$status" == 2 ]] || { echo "::error::Unable to verify tag state."; exit 1; }
-            fi
-            current_main || { echo "::error::Main changed before publication."; exit 1; }
-            # Atomic create: refuse any concurrent or existing tag, never update one.
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" --silent
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
-            current_main || { echo "::error::Main changed after tag reservation; manual review required."; exit 1; }
-            gh release create "$tag" --verify-tag "release/$zip" "release/${zip}.sha256" \
-              --target "$GITHUB_SHA" --title "Recap Export ${VERSION}" --notes-file notes.md --generate-notes
-          fi
+        run: bash scripts/publish-release.sh

@@ -50,7 +50,9 @@ own key.
 
 ## Status
 
-Version 0.7.3. Early software: read this before you rely on it.
+[Changelog](CHANGELOG.md) · Open **What’s new** in the toolbar popup or Options to see the same installed-version history offline.
+
+Version 0.7.4. Early software: read this before you rely on it.
 
 | Part | State |
 | --- | --- |

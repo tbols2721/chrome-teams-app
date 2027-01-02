@@ -10,6 +10,7 @@ import unittest
 GATES = runpy.run_path(str(Path(__file__).with_name("security-gates.py")))
 CHECK = GATES["validate_patch"]
 SARIF = GATES["sarif"]
+CHANGELOG = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/changelog.py"))
 
 
 def git(*args):
@@ -248,6 +249,12 @@ class Gates(unittest.TestCase):
                 obj = ({"packages": {"": {"version": ver}}, "version": ver} if name == "package-lock.json"
                        else data if name == "src/core/models.json" else {"version": ver})
                 p.write_text("Version " + ver + ". Note.\n" if name == "README.md" else json.dumps(obj) + "\n")
+            changelog = {"schema":1,"releases":[{"version":"1.2.3","date":"2026-01-01","changes":[{"kind":"Added","text":"Synthetic initial release."}]}]}
+            if ver == "1.2.4":
+                changelog = CHANGELOG["append_catalog"](changelog,"1.2.3",ver,data["updatedAt"])
+            Path("dist/changelog").mkdir(parents=True,exist_ok=True)
+            for name, raw in (("changelog.json",CHANGELOG["canonical"](changelog)),("CHANGELOG.md",CHANGELOG["markdown"](changelog)),("dist/changelog/history.json",CHANGELOG["canonical"](changelog)),("dist/changelog/index.html",CHANGELOG["page"](changelog))):
+                Path(name).write_bytes(raw)
         write("1.2.3", model)
         git("add", ".")
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
@@ -266,6 +273,10 @@ class Gates(unittest.TestCase):
         if fault == "catalog":
             src = Path("src/core/models.json")
             src.write_text(json.dumps({"unexpected": 1}))
+        if fault == "history":
+            p=Path("changelog.json"); obj=json.loads(p.read_bytes());obj["releases"][1]["changes"][0]["text"]="Rewritten past release.";p.write_bytes(CHANGELOG["canonical"](obj))
+        if fault == "history_html":
+            p=Path("dist/changelog/index.html");p.write_bytes(p.read_bytes()+b"untrusted")
         git("add", ".")
         with (self.artifact / "models.patch").open("wb") as f:
             subprocess.run(["git", "diff", "--cached", "--binary", "--full-index", "--no-renames"], stdout=f, check=True)
@@ -288,7 +299,7 @@ def invalid_patch(fault):
     return test
 
 
-for fault in ("script", "metadata", "symlink", "catalog", "extra", "stale"):
+for fault in ("script", "metadata", "symlink", "catalog", "extra", "stale", "history", "history_html"):
     setattr(Gates, "test_reject_" + fault, invalid_patch(fault))
 
 

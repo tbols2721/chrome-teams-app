@@ -66,6 +66,7 @@ async function main(): Promise<void> {
       ]),
       el('p', { class: 'quiet small', text: label ? `Default format: ${label}. The side panel has all formats, filters, and file import.` : '' }),
       el('button', { text: 'Options', on: { click: () => void chrome.runtime.openOptionsPage() } }),
+      el('a', { class: 'history-link', text: "What's new", attrs: { href: '../changelog/index.html', target: '_blank', rel: 'noopener' } }),
     ]),
   );
 }
