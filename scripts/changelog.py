@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import unicodedata
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,9 +141,12 @@ def verify_zip(path,document,current):
     with ZipFile(path) as archive:
         members=archive.infolist();names=[member.filename for member in members]
         need(len(names)<=8192 and len(names)==len(set(names)) and all(member.orig_filename==member.filename and '\x00' not in member.orig_filename for member in members),'ambiguous ZIP member names')
+        folded=[unicodedata.normalize('NFC',name).casefold() for name in names]
+        need(len(folded)==len(set(folded)),'case-fold or normalization-colliding ZIP names')
         need(sum(m.file_size for m in members)<=MAX_ZIP and all(
             not m.is_dir() and m.compress_type==ZIP_STORED and m.file_size==m.compress_size and
-            not m.filename.startswith('/') and '\\' not in m.filename and
+            m.create_system==3 and m.external_attr==0o100644<<16 and
+            not m.filename.startswith('/') and '\\' not in m.filename and ':' not in m.filename and
             all(part not in ('','.','..') for part in m.filename.split('/')) and
             not (m.flag_bits & 1) for m in members),'unsafe or oversized ZIP entries')
         need(archive.testzip() is None,'ZIP local name or CRC mismatch')
@@ -160,10 +164,27 @@ def verify_body(expected,raw):
     actual=data['body'].encode();need(actual in (expected,expected.removesuffix(b'\n')),'release body differs from canonical notes')
 
 
+def verify_release_metadata(raw, expected_notes, current, target, draft, expected_sizes):
+    need(re.fullmatch('[a-f0-9]{40}',target) is not None and type(draft) is bool,'invalid expected release identity')
+    need(0<len(raw)<=4*MAX_LEDGER,'invalid release descriptor size')
+    data=json.loads(raw.decode('utf-8'),object_pairs_hook=unique)
+    need(type(data) is dict and set(data)=={'tagName','targetCommitish','isDraft','isPrerelease','assets','body'},'invalid release descriptor')
+    need(data['tagName']=='v'+current and data['targetCommitish']==target and data['isDraft'] is draft and data['isPrerelease'] is False,'unexpected release identity or state')
+    verify_body(expected_notes, json.dumps({'body':data['body']}).encode())
+    assets=data['assets'];need(type(assets) is list and len(assets)==len(expected_sizes)==2,'unexpected release assets')
+    seen=set()
+    for asset in assets:
+        need(type(asset) is dict and type(asset.get('name')) is str and asset['name'] in expected_sizes and asset['name'] not in seen and
+             type(asset.get('size')) is int and asset['size']==expected_sizes[asset['name']] and asset.get('state')=='uploaded','unexpected asset identity/size/state')
+        seen.add(asset['name'])
+    need(seen==set(expected_sizes),'missing expected release asset')
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);group=p.add_mutually_exclusive_group(required=True)
     group.add_argument('--check',action='store_true');group.add_argument('--render',action='store_true');group.add_argument('--sync-doc',action='store_true');group.add_argument('--append-catalog',action='store_true')
     group.add_argument('--verify-zip',type=Path);group.add_argument('--notes',metavar='SHA256');group.add_argument('--verify-body',type=Path)
+    group.add_argument('--verify-release',nargs=4,metavar=('METADATA','NOTES','TAG_SHA','draft|public'))
     args=p.parse_args();current=current_version()
     if args.append_catalog:
         document=parse((ROOT/'changelog.json').read_bytes());old=document['releases'][0]['version']
@@ -182,6 +203,10 @@ def main():
     elif args.verify_zip:verify_zip(args.verify_zip,document,current)
     elif args.notes:sys.stdout.buffer.write(notes(document,current,args.notes))
     elif args.verify_body:verify_body(args.verify_body.read_bytes(),sys.stdin.buffer.read(4*MAX_LEDGER+1))
+    elif args.verify_release:
+        meta,body,target,state=args.verify_release;need(state in ('draft','public'),'invalid release state')
+        archive='recap-export-'+current+'.zip';sizes={name:(ROOT/'release'/name).stat().st_size for name in (archive,archive+'.sha256')}
+        verify_release_metadata(Path(meta).read_bytes(),Path(body).read_bytes(),current,target,state=='draft',sizes)
 
 
 if __name__=='__main__':

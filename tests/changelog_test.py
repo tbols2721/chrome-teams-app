@@ -27,21 +27,37 @@ class Ledger(unittest.TestCase):
         for text in [expected,expected.removesuffix(b'\n')]:C['verify_body'](expected,json.dumps({'body':text.decode()}).encode())
         for raw in [json.dumps({'body':expected.decode()+'\n'}).encode(),b'{"body":"bad","body":"bad"}',b'{"body":true}',b'{"body":"bad","extra":1}']:
             with self.assertRaises(ValueError):C['verify_body'](expected,raw)
+    def test_release_metadata(self):
+        body=C['notes'](D,'0.7.4','a'*64);target='b'*40
+        sizes={'recap-export-0.7.4.zip':12,'recap-export-0.7.4.zip.sha256':80}
+        obj={'tagName':'v0.7.4','targetCommitish':target,'isDraft':True,'isPrerelease':False,'body':body.decode(),'assets':[{'name':n,'size':size,'state':'uploaded'} for n,size in sizes.items()]}
+        C['verify_release_metadata'](json.dumps(obj).encode(),body,'0.7.4',target,True,sizes)
+        for key,value in [('isDraft',1),('isPrerelease',True),('targetCommitish','c'*40),('tagName','v0.7.3'),('body','changed'),('assets',obj['assets'][:1]),('assets',[obj['assets'][0],obj['assets'][0]]),('assets',[dict(obj['assets'][0],size=True),obj['assets'][1]]),('assets',[dict(obj['assets'][0],state='starter'),obj['assets'][1]])]:
+            with self.subTest(key=key,value=value),self.assertRaises(ValueError):C['verify_release_metadata'](json.dumps(dict(obj,**{key:value})).encode(),body,'0.7.4',target,True,sizes)
     def test_zip_bytes_and_ambiguity(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'check.zip'
             def create(fault=''):
                 with warnings.catch_warnings(),zipfile.ZipFile(p,'w') as z:
                     warnings.simplefilter('ignore')
-                    z.writestr('manifest.json',json.dumps({'version':'0.7.3' if fault=='version' else '0.7.4'}))
-                    z.writestr('changelog/index.html',C['page'](D)+(b'!' if fault=='html' else b''))
-                    z.writestr('changelog/history.json',C['canonical'](D))
-                    if fault=='dup': z.writestr('changelog/history.json',C['canonical'](D))
-                    if fault in ('nul','localnul'):z.writestr('unusedXfile',b'x')
+                    def put(name,value,mode=0o100644):
+                        info=zipfile.ZipInfo(name);info.create_system=3;info.external_attr=mode<<16
+                        z.writestr(info,value)
+                    put('manifest.json',json.dumps({'version':'0.7.3' if fault=='version' else '0.7.4'}))
+                    put('changelog/index.html',C['page'](D)+(b'!' if fault=='html' else b''))
+                    put('changelog/history.json',C['canonical'](D))
+                    if fault=='dup': put('changelog/history.json',C['canonical'](D))
+                    if fault in ('nul','localnul'):put('unusedXfile',b'x')
+                    if fault=='link':put('link',b'../outside',0o120777)
+                    if fault=='fifo':put('pipe',b'',0o010644)
+                    if fault=='drive':put('C:/escape.txt',b'x')
+                    if fault=='colon':put('data:stream',b'x')
+                    if fault=='case':put('CHANGELOG/HISTORY.JSON',b'x')
+                    if fault=='normalized':put('caf\u00e9',b'x');put('cafe\u0301',b'y')
                 if fault=='nul':p.write_bytes(p.read_bytes().replace(b'unusedXfile',b'unused\x00file'))
                 if fault=='localnul':p.write_bytes(p.read_bytes().replace(b'unusedXfile',b'unused\x00file',1))
             create();C['verify_zip'](p,D,'0.7.4')
-            for fault in ['version','html','dup','nul','localnul']:
+            for fault in ['version','html','dup','nul','localnul','link','fifo','drive','colon','case','normalized']:
                 create(fault)
                 with self.subTest(fault=fault),self.assertRaises(ValueError):C['verify_zip'](p,D,'0.7.4')
 if __name__=='__main__':unittest.main()
